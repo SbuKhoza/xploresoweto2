@@ -24,7 +24,7 @@ Status: implemented on branch `feature/person-of-interest`, **disabled by defaul
 Submission id = `s_` + hash(uid, requestId): idempotent, and the public id does not embed the uid.
 
 ## Storage
-`poi-pending/{uid}/{uploadId}/{file}` (owner create-only, never readable) → server validates real content, strips metadata, writes `poi-review/{id}/{hash}.{ext}` (Super Admin read) and deletes the pending original → on approval the chosen photos are copied to `poi-published/{id}/…` (public `get` by path, no listing). Legacy `person-of-interest/*` stays denied.
+`poi-pending/{uid}/{uploadId}/{file}` (owner create-only, never readable) → server validates real content, strips metadata, writes `poi-review/{id}/{opId}/{hash}.{ext}` (a private folder per request) (Super Admin read) and deletes the pending original → on approval the chosen photos are copied to `poi-published/{id}/…` (public `get` by path, no listing). Legacy `person-of-interest/*` stays denied.
 
 ## Lifecycle (server state machine, `functions/src/poi/machine.js`)
 pending_review → corrections_requested ↔ pending_review → **published** → resolution_requested / resolved / withdrawn / expired; rejected; archive (resolved|withdrawn|rejected → expired).

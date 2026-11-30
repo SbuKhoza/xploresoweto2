@@ -248,8 +248,8 @@ service cloud.firestore {
       allow write: if false;
     }
     match /poi-public/{id} {
-      allow get: if resource.data.status == 'published';
-      allow list: if resource.data.status == 'published' && request.query.limit <= 50;
+      allow get: if resource.data.status == 'published' && resource.data.expiresAt > request.time; // an expired notice is unreadable even before the sweep removes it
+      allow list: if resource.data.status == 'published' && request.query.limit <= 50; // a list rule cannot compare a stored time with request.time: clients filter, the sweep deletes (see docs)
       allow write: if false;
     }
     match /poi-wanted-notices/{id} {

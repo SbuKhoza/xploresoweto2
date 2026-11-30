@@ -96,8 +96,10 @@ service firebase.storage {
                     && uploadId.matches('^[A-Za-z0-9_-]{8,64}$') && file.matches('^[A-Za-z0-9_-]{6,48}[.](jpg|jpeg|png|webp)$');
       allow delete: if signedIn() && request.auth.uid == uid;
     }
-    match /poi-review/{id}/{file} { allow read: if isActiveSuperAdmin(); }
-    match /poi-published/{id}/{file} { allow get: if true; }
+    //   Each approval copies into its own random operation folder ({id}/{op}/{file}) and stamps the object with `expiresAtMs`; the rule below refuses
+    //   the read once that time has passed (or if the stamp is missing), so photo access ends at expiry even if the scheduled cleanup has not run yet.
+    match /poi-review/{id}/{op}/{file} { allow read: if isActiveSuperAdmin(); }
+    match /poi-published/{id}/{op}/{file} { allow get: if 'expiresAtMs' in resource.metadata && int(resource.metadata.expiresAtMs) > request.time.toMillis(); }
     // END poi
 
     // everything else (including person-of-interest/*) is denied

@@ -16,6 +16,7 @@
 - Search is client-side over the loaded 50 notices (name, other name, township, area).
 - Counts in the CMS use server count queries; lists show the newest 50 per queue.
 - A reporter cannot see their own review photos (only count); editing a published notice keeps/removes existing photos by tile.
+- Expiry is enforced server-side for `get` of a notice and for every photograph (Storage rules read the `expiresAtMs` object stamp). A Firestore LIST rule cannot compare a stored time with `request.time`, so an expired notice can still appear in a list query for up to 6 h until the sweep deletes it; clients hide it immediately.
 - Public notices are in-memory cached up to 5 min; the sweep runs every 6 h, so an expired notice can remain in the public collection for up to 6 h but the app hides anything past `expiresAt` immediately.
 - No push notifications to reporters (status is visible in My Reports on refresh).
 - Environment isolation relies on the existing per-project deployment; PoI collection names are identical in staging and production.

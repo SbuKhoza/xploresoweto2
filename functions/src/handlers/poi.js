@@ -1,6 +1,7 @@
 "use strict"
 // Person of Interest: missing-person reports (users), moderation (Super Admin only), private safety reports, removal requests.
 // There is deliberately NO function that creates or edits a wanted notice. Wanted notices are read-only for every current role; see docs/personofinterest/.
+const crypto = require("node:crypto")
 const { HttpsError } = require("firebase-functions/v2/https")
 const fb = require("../lib/firebase")
 const V = require("../lib/validate")
@@ -30,13 +31,61 @@ async function requireEnabled() { if (!(await settings()).submissionsEnabled) th
 async function readCounter(tx, kind, uid) { const ref = col(POI.limits).doc(`${kind}_${uid}_${dayKey()}`); const s = await tx.get(ref); return { ref, count: s.exists ? s.data().count || 0 : 0 } }
 const writeCounter = (tx, c, expireDays = 3) => tx.set(c.ref, { count: c.count + 1, updatedAt: fb.FieldValue().serverTimestamp(), expireAt: fb.Timestamp().fromMillis(clock.now().getTime() + expireDays * 86400000) })
 
-const del = async (bucket, paths) => { for (const p of paths || []) { try { await bucket.file(p).delete() } catch { /* already gone */ } } }
+// ---- Storage ownership rules (reliability correction)
+//  * Every request writes into its OWN operation folder (poi-review/{id}/{opId}/..., poi-published/{id}/{opId}/...) with a random opId, so
+//    concurrent, duplicate or retried requests can never delete or overwrite another request's files. A request only ever deletes paths it
+//    created itself, and never a path that a committed document references.
+//  * Deletion is durable: a failed Storage delete is queued on poi-moderation/{id} (pendingDeletes) and retried by the scheduled sweep, which
+//    also removes anything unreferenced (orphans left by a crash) after a grace period.
+const opToken = () => crypto.randomBytes(16).toString("hex") // 128-bit: also what makes a freshly copied public photo path unguessable before approval commits
+const ms = (t) => (t && typeof t.toMillis === "function" ? t.toMillis() : typeof t === "number" ? t : null)
+const uniq = (a) => [...new Set(a)]
+const isMissing = (e) => !!e && (e.code === 404 || /no such object|not found/i.test(String(e.message || "")))
+async function tryDelete(bucket, p) { try { await bucket.file(p).delete(); return true } catch (e) { return isMissing(e) } } // a file that is already gone counts as deleted
+async function queueDeletes(id, paths) {
+  try {
+    const ref = col(POI.moderation).doc(id), FV = fb.FieldValue()
+    await fb.db().runTransaction(async (tx) => {
+      const s = await tx.get(ref), prev = s.exists ? s.data() : {}
+      tx.set(ref, { ...prev, pendingDeletes: uniq([...(prev.pendingDeletes || []), ...paths]), deletePending: true, deleteQueuedAt: FV.serverTimestamp() })
+    })
+  } catch { /* the orphan scan in the sweep still finds unreferenced files */ }
+}
+async function purge(id, paths) { // delete now; whatever fails is queued for the sweep (never silently forgotten)
+  const bucket = fb.bucket(), left = []
+  for (const p of uniq(paths || [])) if (!(await tryDelete(bucket, p))) left.push(p)
+  if (left.length) await queueDeletes(id, left)
+  return left.length === 0
+}
+async function discardUnlessCommitted(id, ref, paths) { // the request failed or lost a race: remove ONLY its own files, and only if no committed document points at them
+  if (!paths.length) return
+  let keep = []
+  try { const s = await ref.get(); if (s.exists) { const d = s.data(); keep = [...(d.imagePaths || []), ...((d.pendingRevision && d.pendingRevision.imagePaths) || [])] } } catch { return } // unknown outcome: leave them to the orphan scan
+  await purge(id, paths.filter((p) => !keep.includes(p)))
+}
+const cleanPending = async (paths) => { const b = fb.bucket(); for (const p of paths || []) await tryDelete(b, p) } // abandoned originals are also removed by the sweep after 24 h
 
-// ---- images: pending upload -> validated, metadata-stripped copy in poi-review/. Throws {invalid-image:<n>} naming the offending file.
-async function processUploads({ uid, uploadId, files, id }) {
+// One image-processing operation per report at a time, and a daily cap on how many times a user may start one, both taken in a small
+// transaction BEFORE any Storage read or write. Duplicate/rejected/concurrent requests therefore cost Firestore reads, not Storage work.
+async function claimOperation(uid, id) {
+  const ref = col(POI.limits).doc(`op_${id}`), now = clock.now().getTime(), Ts = fb.Timestamp()
+  await fb.db().runTransaction(async (tx) => {
+    const s = await tx.get(ref)
+    if (s.exists && ms(s.data().until) > now) throw new HttpsError("aborted", "request-in-progress")
+    const c = await readCounter(tx, "img", uid)
+    if (c.count >= LIMITS.MAX_IMAGE_PROCESSINGS_PER_DAY) throw new HttpsError("resource-exhausted", "daily-limit")
+    writeCounter(tx, c)
+    tx.set(ref, { ownerUid: uid, until: Ts.fromMillis(now + LIMITS.OPERATION_CLAIM_SECONDS * 1000), expireAt: Ts.fromMillis(now + 86400000) })
+  })
+  return ref
+}
+const releaseClaim = async (ref) => { try { await ref.delete() } catch { /* expires on its own */ } }
+
+// ---- images: pending upload -> validated, metadata-stripped copy in this operation's own folder of poi-review/. Throws {invalid-image:<n>}.
+async function processUploads({ uid, uploadId, files, id, opId }) {
   const bucket = fb.bucket(), out = [], pending = []
   try {
-    for (const name of files) {
+    for (const name of uniq(files)) {
       const src = `${PATHS.pending}/${uid}/${uploadId}/${name}`, f = bucket.file(src)
       const [exists] = await f.exists()
       if (!exists) throw V.bad(`image-missing:${name}`)
@@ -45,22 +94,31 @@ async function processUploads({ uid, uploadId, files, id }) {
       const [buf] = await f.download()
       let img
       try { img = sanitizeImage(buf) } catch (e) { throw V.bad(`${e.code || "invalid-image"}:${name}`) }
-      const dest = `${PATHS.review}/${id}/${sha256hex(`${uploadId}:${name}`).slice(0, 16)}.${img.ext}`
+      const dest = `${PATHS.review}/${id}/${opId}/${sha256hex(`${uploadId}:${name}`).slice(0, 16)}.${img.ext}`
+      out.push({ path: dest, orientationDropped: img.orientationDropped }) // recorded first so a failed save is cleaned up too
       await bucket.file(dest).save(img.data, { contentType: img.contentType, resumable: false, metadata: { cacheControl: "private, max-age=0" } })
-      out.push({ path: dest, orientationDropped: img.orientationDropped }); pending.push(src)
+      pending.push(src)
     }
-  } catch (e) { await del(bucket, out.map((o) => o.path)); throw e }
+  } catch (e) { await purge(id, out.map((o) => o.path)); throw e }
   return { images: out, pending }
 }
 
 async function openCount(tx, uid) {
+  const g = (q) => (tx ? tx.get(q) : q.get())
   let n = 0
-  for (const st of OPEN_STATUSES) n += (await tx.get(col(POI.submissions).where("ownerUid", "==", uid).where("status", "==", st))).size
+  for (const st of OPEN_STATUSES) n += (await g(col(POI.submissions).where("ownerUid", "==", uid).where("status", "==", st))).size
   return n
 }
 async function duplicateOf(tx, uid, fp, exceptId) {
-  const q = await tx.get(col(POI.submissions).where("ownerUid", "==", uid).where("fingerprint", "==", fp))
+  const q = await (tx ? tx.get(col(POI.submissions).where("ownerUid", "==", uid).where("fingerprint", "==", fp)) : col(POI.submissions).where("ownerUid", "==", uid).where("fingerprint", "==", fp).get())
   return q.docs.some((d) => d.id !== exceptId && [S.pending, S.corrections, S.published, S.resolutionRequested].includes(d.data().status))
+}
+// Cheap, non-transactional version of the limits that the transaction re-checks authoritatively. Runs before any image work.
+async function preflight(uid, fp, id) {
+  const c = await col(POI.limits).doc(`sub_${uid}_${dayKey()}`).get()
+  if ((c.exists ? c.data().count || 0 : 0) >= LIMITS.MAX_SUBMISSIONS_PER_DAY) throw new HttpsError("resource-exhausted", "daily-limit")
+  if ((await openCount(null, uid)) >= LIMITS.MAX_OPEN_REPORTS_PER_USER) throw new HttpsError("resource-exhausted", "too-many-open-reports")
+  if (await duplicateOf(null, uid, fp, id)) throw new HttpsError("already-exists", "duplicate-report")
 }
 
 // =============================================================== USER: submit
@@ -75,9 +133,11 @@ async function poiSubmitReport(request) {
   if (pre.exists) return { id, status: pre.data().status, duplicate: true } // safe retry
   await requireEnabled()
   if (rec.files.length < 1) throw V.bad("photo-required")
-  const { images, pending } = await processUploads({ uid: ctx.uid, uploadId, files: rec.files, id })
-  const FV = fb.FieldValue()
+  await preflight(ctx.uid, rec.fingerprint, id)
+  const claim = await claimOperation(ctx.uid, id), opId = opToken(), FV = fb.FieldValue()
+  let images = [], pending = [], committed = false
   try {
+    ;({ images, pending } = await processUploads({ uid: ctx.uid, uploadId, files: rec.files, id, opId }))
     const result = await fb.db().runTransaction(async (tx) => {
       const snap = await tx.get(ref)
       if (snap.exists) return { id, status: snap.data().status, duplicate: true }
@@ -99,10 +159,11 @@ async function poiSubmitReport(request) {
       writeCounter(tx, counter)
       return { id, status: S.pending, duplicate: false }
     })
-    if (result.duplicate) await del(fb.bucket(), images.map((i) => i.path))
-    await del(fb.bucket(), pending)
+    committed = !result.duplicate
+    if (committed) await cleanPending(pending)
+    else await discardUnlessCommitted(id, ref, images.map((i) => i.path)) // lost the race: remove only this request's own folder; the winner's files are untouched
     return result
-  } catch (e) { await del(fb.bucket(), images.map((i) => i.path)); throw e }
+  } catch (e) { if (!committed) await discardUnlessCommitted(id, ref, images.map((i) => i.path)); throw e } finally { await releaseClaim(claim) }
 }
 
 // =============================================================== USER: update (respond to corrections / change a published report)
@@ -110,7 +171,7 @@ async function poiUpdateReport(request) {
   const ctx = G.requireVerified(await G.requireAuth(request))
   const d = V.object(request.data)
   V.onlyKeys(d, ["id", "uploadId", "payload", "keepImages"])
-  const id = V.docId(d.id, "id"), ref = col(POI.submissions).doc(id)
+  const id = V.docId(d.id, "id"), ref = col(POI.submissions).doc(id), modRef = col(POI.moderation).doc(id)
   const rec = validateReport(d.payload)
   const keep = Array.isArray(d.keepImages) ? d.keepImages.map((p) => V.str(p, "keepImages", { max: 200 })) : []
   const uploadId = rec.files.length ? V.requestId(d.uploadId) : null
@@ -121,52 +182,87 @@ async function poiUpdateReport(request) {
   const known = cur.status === S.published ? [...(cur.imagePaths || []), ...((cur.pendingRevision && cur.pendingRevision.imagePaths) || [])] : cur.imagePaths || []
   if (keep.some((p) => !known.includes(p))) throw V.bad("keepImages contains an unknown image")
   if (keep.length + rec.files.length < 1 || keep.length + rec.files.length > LIMITS.MAX_IMAGES) throw V.bad("photo-count")
-  const { images, pending } = rec.files.length ? await processUploads({ uid: ctx.uid, uploadId, files: rec.files, id }) : { images: [], pending: [] }
-  const FV = fb.FieldValue(), bucket = fb.bucket()
+  const preVersion = cur.version || 1, preRev = (cur.pendingRevision && cur.pendingRevision.revisionId) || null // the state this update was built from
+  const opId = opToken(), FV = fb.FieldValue()
+  const claim = rec.files.length ? await claimOperation(ctx.uid, id) : null
+  let images = [], pending = [], committed = false
   try {
+    if (rec.files.length) ({ images, pending } = await processUploads({ uid: ctx.uid, uploadId, files: rec.files, id, opId }))
     const out = await fb.db().runTransaction(async (tx) => {
-      const snap = await tx.get(ref)
+      const snap = await tx.get(ref), mod = await tx.get(modRef)
       if (!snap.exists || snap.data().ownerUid !== ctx.uid) throw notFound()
       const c = snap.data()
       if (![...OPEN_STATUSES, S.published].includes(c.status)) throw failed(`report-${c.status}`)
-      const ts = FV.serverTimestamp(), paths = [...keep, ...images.map((i) => i.path)]
+      if ((c.version || 1) !== preVersion || ((c.pendingRevision && c.pendingRevision.revisionId) || null) !== preRev) throw new HttpsError("aborted", "report-changed") // a concurrent update or moderation step got there first
+      const ts = FV.serverTimestamp(), paths = [...keep, ...images.map((i) => i.path)], nv = (c.version || 1) + 1
       const flags = [...rec.flags, ...(images.some((i) => i.orientationDropped) ? ["image-orientation-dropped"] : [])]
       const body = { person: rec.person, physical: rec.physical, disappearance: rec.disappearance, reporter: rec.reporter, safeguarding: rec.safeguarding, riskFlags: rec.riskFlags, flags, fingerprint: rec.fingerprint }
-      if (c.status === S.published) { // identifying information on a published notice changes ONLY after moderation: the live notice stays as approved until then
-        tx.update(ref, { pendingRevision: { ...body, imagePaths: paths, requestedAt: ts }, updatedAt: ts })
+      const published = c.status === S.published
+      // Any change to identifying information or photographs makes every earlier moderation check void (checks are bound to version + revision).
+      tx.set(modRef, { ...(mod.exists ? mod.data() : {}), checks: {}, version: nv, revisionId: published ? opId : null, invalidatedAt: ts })
+      if (published) { // identifying information on a published notice changes ONLY after moderation: the live notice stays as approved until then
+        tx.update(ref, { pendingRevision: { ...body, imagePaths: paths, requestedAt: ts, revisionId: opId }, version: nv, updatedAt: ts })
         return { id, status: S.published, revisionPending: true, drop: (c.pendingRevision?.imagePaths || []).filter((p) => !paths.includes(p) && !(c.imagePaths || []).includes(p)) }
       }
-      tx.update(ref, { ...body, imagePaths: paths, status: S.pending, version: (c.version || 1) + 1, correction: null, updatedAt: ts, statusChangedAt: ts, closedReason: null })
+      tx.update(ref, { ...body, imagePaths: paths, status: S.pending, version: nv, correction: null, updatedAt: ts, statusChangedAt: ts, closedReason: null })
       return { id, status: S.pending, revisionPending: false, drop: (c.imagePaths || []).filter((p) => !paths.includes(p)) }
     })
-    await del(bucket, out.drop); await del(bucket, pending)
+    committed = true
+    await purge(id, out.drop); await cleanPending(pending)
     return { id: out.id, status: out.status, revisionPending: out.revisionPending }
-  } catch (e) { await del(bucket, images.map((i) => i.path)); throw e }
+  } catch (e) { if (!committed) await discardUnlessCommitted(id, ref, images.map((i) => i.path)); throw e } finally { if (claim) await releaseClaim(claim) }
 }
 
 // =============================================================== shared transition core
-async function removePublic(id) { // idempotent: public document first (so nothing lists it), then its images
-  const ref = col(POI.pub).doc(id), s = await ref.get()
-  if (!s.exists) return
-  const paths = s.data().imagePaths || []
-  await ref.delete(); await del(fb.bucket(), paths)
+// Fail closed: the public document (what clients list and read) is deleted INSIDE the same transaction that changes the report's status, so a
+// closed report can never still be public. The photographs are removed afterwards; a failed delete is queued and retried (see purge).
+async function removePublic(id) { // idempotent
+  const ref = col(POI.pub).doc(id)
+  const paths = await fb.db().runTransaction(async (tx) => { const s = await tx.get(ref); if (!s.exists) return null; tx.delete(ref); return s.data().imagePaths || [] })
+  if (paths) await purge(id, paths)
+}
+// Expiry decided against the CURRENT public document inside the transaction: a notice that was renewed (revision approved) a moment ago is not expired.
+async function expireNotice(id, nowMs) {
+  const subRef = col(POI.submissions).doc(id), pubRef = col(POI.pub).doc(id), FV = fb.FieldValue()
+  const r = await fb.db().runTransaction(async (tx) => {
+    const p = await tx.get(pubRef), s = await tx.get(subRef)
+    if (!p.exists) return { expired: false, paths: [] }
+    const exp = ms(p.data().expiresAt)
+    if (exp !== null && exp > nowMs) return { expired: false, paths: [] } // a notice WITHOUT a usable expiry is taken down (fail safe)
+    let rev = []
+    if (s.exists && s.data().status === S.published) {
+      const sd = s.data(); rev = ((sd.pendingRevision && sd.pendingRevision.imagePaths) || []).filter((x) => !(sd.imagePaths || []).includes(x))
+      tx.update(subRef, { status: S.expired, closedReason: "expired", pendingRevision: null, statusChangedAt: FV.serverTimestamp(), updatedAt: FV.serverTimestamp() })
+      writeAudit(tx, { action: "poi.expire", actorUid: "system", details: { submissionId: id, from: S.published, to: S.expired } })
+    }
+    tx.delete(pubRef)
+    return { expired: true, paths: [...(p.data().imagePaths || []), ...rev] }
+  })
+  if (r.paths.length) await purge(id, r.paths)
+  return r.expired
 }
 async function transition({ id, action, actor, owner = false, patch = {}, ctxCheck, audit = true, expectOwner }) {
-  const t = ACTIONS[action], ref = col(POI.submissions).doc(id), FV = fb.FieldValue()
+  const t = ACTIONS[action], ref = col(POI.submissions).doc(id), pubRef = col(POI.pub).doc(id), FV = fb.FieldValue()
   const result = await fb.db().runTransaction(async (tx) => {
     const snap = await tx.get(ref)
     if (!snap.exists || (owner && snap.data().ownerUid !== expectOwner)) throw notFound()
     const s = snap.data()
-    if (s.status === t.to && !patch.__force) return { id, status: s.status, changed: false }
+    const closes = t.to !== S.published, live = s.status === S.published || s.status === S.resolutionRequested
+    const pub = closes && (live || s.status === t.to) ? await tx.get(pubRef) : null // reads first; a retried removal also clears a public copy left by an earlier failure
+    const pubPaths = pub && pub.exists ? pub.data().imagePaths || [] : []
+    if (s.status === t.to && !patch.__force) { if (pub && pub.exists) tx.delete(pubRef); return { id, status: s.status, changed: false, pubPaths, revImages: [] } }
     if (!canTransition(s.status, action)) throw failed("invalid-transition")
     if (ctxCheck) await ctxCheck(tx, s)
+    const revImages = closes && s.pendingRevision ? (s.pendingRevision.imagePaths || []).filter((p) => !(s.imagePaths || []).includes(p)) : []
     const ts = FV.serverTimestamp()
     const { __force, ...rest } = patch
-    tx.update(ref, { status: t.to, statusChangedAt: ts, updatedAt: ts, ...rest })
+    tx.update(ref, { status: t.to, statusChangedAt: ts, updatedAt: ts, ...(closes && s.pendingRevision ? { pendingRevision: null } : {}), ...rest })
+    if (pub && pub.exists) tx.delete(pubRef)
     if (audit) writeAudit(tx, { action: `poi.${action}`, actorUid: actor, details: { submissionId: id, from: s.status, to: t.to } })
-    return { id, status: t.to, changed: true, from: s.status }
+    return { id, status: t.to, changed: true, from: s.status, pubPaths, revImages }
   })
-  if (result.changed && result.from === S.published || result.changed && result.from === S.resolutionRequested) await removePublic(id)
+  const rm = [...result.pubPaths, ...result.revImages]
+  if (rm.length) await purge(id, rm)
   return result
 }
 
@@ -229,71 +325,110 @@ async function poiRequestRemoval(request) {
 // =============================================================== SUPER ADMIN: moderation
 async function loadModeration(id) { const s = await col(POI.moderation).doc(id).get(); return s.exists ? s.data() : {} }
 
+// Moderation checks are bound to the exact report version and pending revision they were recorded against. Any edit bumps the version (and a
+// published report's edit creates a new revisionId), so older checks simply stop matching. Verified again INSIDE the approval transaction.
+const subjectRevisionId = (s) => (s.status === S.published && s.pendingRevision ? s.pendingRevision.revisionId || null : null)
+function requireFresh(s, mod, { revision, expectedVersion, expectedRevisionId }, source) {
+  if ((s.version || 1) !== expectedVersion) throw failed("stale-review")
+  if (revision && (!expectedRevisionId || subjectRevisionId(s) !== expectedRevisionId)) throw failed("stale-review")
+  if (!revision && expectedRevisionId) throw failed("stale-review")
+  const bound = mod && mod.version === (s.version || 1) && (mod.revisionId || null) === (revision ? subjectRevisionId(s) : null)
+  if (!bound) throw failed(mod && mod.checks && Object.keys(mod.checks).length ? "checks-stale" : "checks-required")
+  const checks = mod.checks || {}
+  for (const k of ["contentReviewed", "photosReviewed", "safeguardingReviewed"]) if (checks[k] !== true) throw failed("checks-required")
+  if (source.safeguarding.requiresSafeguarding && (checks.guardianOrPoliceConfirmed !== true || checks.noSafetyConcern !== true)) throw failed("safeguarding-checks-required")
+}
+const reviewTarget = (d) => ({ expectedVersion: V.intRange(d.expectedVersion, "expectedVersion", 1, 1000000), expectedRevisionId: d.expectedRevisionId === undefined || d.expectedRevisionId === null ? null : V.str(d.expectedRevisionId, "expectedRevisionId", { min: 8, max: 64 }) })
+
 async function approve(admin, id, d, { revision }) {
-  const pre = await col(POI.submissions).doc(id).get()
+  const target = { revision, ...reviewTarget(d) }
+  const subRef = col(POI.submissions).doc(id), modRef = col(POI.moderation).doc(id), pubRef = col(POI.pub).doc(id)
+  const pre = await subRef.get()
   if (!pre.exists) throw notFound()
   const s0 = pre.data()
   const source = revision ? { ...s0, ...(s0.pendingRevision || {}) } : s0
   if (revision ? !(s0.status === S.published && s0.pendingRevision) : s0.status !== S.pending) { if (!revision && s0.status === S.published) return { id, status: S.published, changed: false }; throw failed("invalid-transition") }
-  const checks = (await loadModeration(id)).checks || {}
-  for (const k of ["contentReviewed", "photosReviewed", "safeguardingReviewed"]) if (checks[k] !== true) throw failed("checks-required")
-  if (source.safeguarding.requiresSafeguarding && (checks.guardianOrPoliceConfirmed !== true || checks.noSafetyConcern !== true)) throw failed("safeguarding-checks-required")
+  requireFresh(s0, await loadModeration(id), target, source) // stale requests are refused BEFORE any file is copied
   const imageIndexes = Array.isArray(d.imageIndexes) ? d.imageIndexes : [0]
   const paths = [...new Set(imageIndexes.map((i) => { if (!Number.isInteger(i) || i < 0 || i >= source.imagePaths.length) throw V.bad("Invalid imageIndexes"); return source.imagePaths[i] }))]
   if (!paths.length) throw V.bad("photo-required")
   const days = d.expiresInDays === undefined ? LIMITS.DEFAULT_EXPIRY_DAYS : V.intRange(d.expiresInDays, "expiresInDays", LIMITS.MIN_EXPIRY_DAYS, LIMITS.MAX_EXPIRY_DAYS)
   const overrides = validateOverrides(d.overrides), show = d.showPoliceReference === true
-  const now = clock.now().getTime(), bucket = fb.bucket(), FV = fb.FieldValue(), Ts = fb.Timestamp()
-  const existing = await col(POI.pub).doc(id).get()
+  const now = clock.now().getTime(), bucket = fb.bucket(), FV = fb.FieldValue(), Ts = fb.Timestamp(), expMs = now + days * 86400000
+  const existing = await pubRef.get()
   if (!existing.exists) { const live = await col(POI.pub).where("status", "==", S.published).limit(LIMITS.MAX_PUBLIC_NOTICES).get(); if (live.size >= LIMITS.MAX_PUBLIC_NOTICES) throw failed("public-capacity-reached") }
-  const publicShell = buildPublic(source, { overrides, showPoliceReference: show, imageUrls: [], imagePaths: [], expiresAtMs: now + days * 86400000, nowMs: now, Timestamp: Ts, serverTs: FV.serverTimestamp() }) // throws on any flagged public text BEFORE files move
-  const dests = []
-  for (const p of paths) { const dest = `${PATHS.published}/${id}/${p.split("/").pop()}`; await bucket.file(p).copy(bucket.file(dest)); dests.push(dest) }
-  const oldPublished = existing.exists ? existing.data().imagePaths || [] : []
-  const urls = dests.map((p) => publicUrl(bucket, p))
-  return fb.db().runTransaction(async (tx) => {
-    const snap = await tx.get(col(POI.submissions).doc(id))
-    const s = snap.data()
-    if (revision ? !(s.status === S.published && s.pendingRevision) : s.status !== S.pending) { if (s.status === S.published && !revision) return { id, status: S.published, changed: false }; throw failed("invalid-transition") }
-    const ts = FV.serverTimestamp()
-    tx.set(col(POI.pub).doc(id), { ...publicShell, imageUrls: urls, imagePaths: dests })
-    const base = { status: S.published, publicNoticeId: id, approvedBy: admin.uid, approvedAt: ts, updatedAt: ts, pendingRevision: null, correction: null, closedReason: null }
-    tx.update(col(POI.submissions).doc(id), revision ? { ...base, ...(({ requestedAt, ...rest }) => rest)(s.pendingRevision), status: S.published } : { ...base, statusChangedAt: ts })
-    writeAudit(tx, { action: revision ? "poi.approve_revision" : "poi.approve", actorUid: admin.uid, details: { submissionId: id, from: s.status, to: S.published, images: dests.length, expiresInDays: days } })
-    return { id, status: S.published, changed: true, drop: oldPublished.filter((p) => !dests.includes(p)) }
-  }).then(async (r) => { if (r.drop) await del(bucket, r.drop); return { id: r.id, status: r.status, changed: r.changed } })
+  const publicShell = buildPublic(source, { overrides, showPoliceReference: show, imageUrls: [], imagePaths: [], expiresAtMs: expMs, nowMs: now, Timestamp: Ts, serverTs: FV.serverTimestamp() }) // throws on any flagged public text BEFORE files move
+  // Publication copies go to a path nobody can know yet (random operation folder, written to no client-readable document before the commit) and carry
+  // their expiry in object metadata, which Storage rules enforce. If anything below fails, the copies are deleted (or queued for deletion).
+  const opId = opToken(), dests = []
+  try {
+    for (const p of paths) {
+      const dest = `${PATHS.published}/${id}/${opId}/${p.split("/").pop()}`
+      dests.push(dest)
+      await bucket.file(p).copy(bucket.file(dest))
+      await bucket.file(dest).setMetadata({ metadata: { expiresAtMs: String(expMs) } })
+    }
+    const urls = dests.map((p) => publicUrl(bucket, p))
+    const r = await fb.db().runTransaction(async (tx) => {
+      const snap = await tx.get(subRef), mod = await tx.get(modRef), live = await tx.get(pubRef)
+      if (!snap.exists) throw notFound()
+      const s = snap.data()
+      if (revision ? !(s.status === S.published && s.pendingRevision) : s.status !== S.pending) { if (s.status === S.published && !revision) return { id, status: S.published, changed: false, drop: [] }; throw failed("invalid-transition") }
+      const src = revision ? { ...s, ...(s.pendingRevision || {}) } : s
+      requireFresh(s, mod.exists ? mod.data() : {}, target, src) // version, revision and checks re-verified against the CURRENT documents
+      const ts = FV.serverTimestamp()
+      tx.set(pubRef, { ...publicShell, imageUrls: urls, imagePaths: dests })
+      const base = { status: S.published, publicNoticeId: id, approvedBy: admin.uid, approvedAt: ts, updatedAt: ts, pendingRevision: null, correction: null, closedReason: null }
+      const newImages = revision ? s.pendingRevision.imagePaths || [] : s.imagePaths || []
+      tx.update(subRef, revision ? { ...base, ...(({ requestedAt, revisionId, ...rest }) => rest)(s.pendingRevision), status: S.published } : { ...base, statusChangedAt: ts })
+      writeAudit(tx, { action: revision ? "poi.approve_revision" : "poi.approve", actorUid: admin.uid, details: { submissionId: id, from: s.status, to: S.published, version: s.version || 1, images: dests.length, expiresInDays: days } })
+      const oldPublished = live.exists ? live.data().imagePaths || [] : []
+      const oldReview = revision ? (s.imagePaths || []).filter((p) => !newImages.includes(p)) : []
+      return { id, status: S.published, changed: true, drop: [...oldPublished.filter((p) => !dests.includes(p)), ...oldReview] }
+    })
+    if (!r.changed) await purge(id, dests) // the report was already published: the copies made for this request are not needed
+    else if (r.drop.length) await purge(id, r.drop)
+    return { id: r.id, status: r.status, changed: r.changed }
+  } catch (e) { await purge(id, dests); throw e }
 }
 
 async function poiAdminReview(request) {
   const admin = await G.requireActiveSuperAdmin(request)
   const d = V.object(request.data)
-  V.onlyKeys(d, ["id", "action", "checks", "notes", "message", "reason", "imageIndexes", "expiresInDays", "overrides", "showPoliceReference"])
+  V.onlyKeys(d, ["id", "action", "checks", "notes", "message", "reason", "imageIndexes", "expiresInDays", "overrides", "showPoliceReference", "expectedVersion", "expectedRevisionId"])
   const id = V.docId(d.id, "id")
   const action = V.oneOf(d.action, "action", ["record_checks", "request_corrections", "approve", "approve_revision", "reject_revision", "reject", "remove_unsafe", "resolve", "decline_resolution", "archive"])
   const FV = fb.FieldValue()
   if (action === "record_checks") {
-    const pre = await col(POI.submissions).doc(id).get(); if (!pre.exists) throw notFound()
     const c = V.object(d.checks, "checks"); V.onlyKeys(c, CHECKS, "checks")
     const checks = {}; for (const k of Object.keys(c)) { if (typeof c[k] !== "boolean") throw V.bad(`${k} must be true or false`); checks[k] = c[k] }
     const notes = d.notes === undefined ? undefined : V.str(d.notes, "notes", { min: 0, max: 2000 })
-    const ref = col(POI.moderation).doc(id)
+    const target = reviewTarget(d), subRef = col(POI.submissions).doc(id), ref = col(POI.moderation).doc(id)
     await fb.db().runTransaction(async (tx) => {
-      const s = await tx.get(ref), prev = s.exists ? s.data() : {}
-      tx.set(ref, { checks: { ...(prev.checks || {}), ...checks }, notes: notes === undefined ? prev.notes || "" : notes, updatedBy: admin.uid, updatedAt: FV.serverTimestamp() })
-      writeAudit(tx, { action: "poi.record_checks", actorUid: admin.uid, details: { submissionId: id, checks: Object.keys(checks) } })
+      const sub = await tx.get(subRef), s = await tx.get(ref)
+      if (!sub.exists) throw notFound()
+      const sd = sub.data(), rev = subjectRevisionId(sd)
+      if ((sd.version || 1) !== target.expectedVersion || rev !== target.expectedRevisionId) throw failed("stale-review") // the reviewer looked at a different version
+      const prev = s.exists ? s.data() : {}, same = prev.version === (sd.version || 1) && (prev.revisionId || null) === rev // checks of another version never carry over
+      tx.set(ref, { ...prev, checks: { ...(same ? prev.checks || {} : {}), ...checks }, version: sd.version || 1, revisionId: rev, notes: notes === undefined ? prev.notes || "" : notes, updatedBy: admin.uid, updatedAt: FV.serverTimestamp() })
+      writeAudit(tx, { action: "poi.record_checks", actorUid: admin.uid, details: { submissionId: id, version: sd.version || 1, checks: Object.keys(checks) } })
     })
     return { id, recorded: true }
   }
   if (action === "approve") return approve(admin, id, d, { revision: false })
   if (action === "approve_revision") return approve(admin, id, d, { revision: true })
   if (action === "reject_revision") {
-    return fb.db().runTransaction(async (tx) => {
+    const expectedRev = d.expectedRevisionId === undefined || d.expectedRevisionId === null ? null : V.str(d.expectedRevisionId, "expectedRevisionId", { min: 8, max: 64 })
+    const r = await fb.db().runTransaction(async (tx) => {
       const snap = await tx.get(col(POI.submissions).doc(id)); if (!snap.exists) throw notFound()
-      const s = snap.data(); if (s.status !== S.published || !s.pendingRevision) return { id, status: s.status, changed: false }
+      const s = snap.data(); if (s.status !== S.published || !s.pendingRevision) return { id, status: s.status, changed: false, drop: [] }
+      if (expectedRev && s.pendingRevision.revisionId !== expectedRev) throw failed("stale-review") // a newer revision replaced the one the moderator looked at
       tx.update(col(POI.submissions).doc(id), { pendingRevision: null, correction: { message: V.optStr(d.message, "message", { max: 1000 }) || "Your requested change was not approved.", requestedAt: FV.serverTimestamp() }, updatedAt: FV.serverTimestamp() })
       writeAudit(tx, { action: "poi.reject_revision", actorUid: admin.uid, details: { submissionId: id } })
-      return { id, status: s.status, changed: true }
+      return { id, status: s.status, changed: true, drop: (s.pendingRevision.imagePaths || []).filter((p) => !(s.imagePaths || []).includes(p)) }
     })
+    if (r.drop.length) await purge(id, r.drop) // rejected revision photographs are deleted, not left in review storage
+    return { id: r.id, status: r.status, changed: r.changed }
   }
   const text = (k, req) => { const v = k === "message" ? d.message : d.reason; return req ? V.str(v, k, { min: 3, max: k === "message" ? 1000 : 500 }) : V.optStr(v, k, { max: 500 }) }
   if (action === "request_corrections") {
@@ -367,4 +502,4 @@ async function poiAdminSetConfig(request) {
   return { submissionsEnabled: d.submissionsEnabled }
 }
 
-module.exports = { poiSubmitReport, poiUpdateReport, poiMyReportAction, poiSubmitSafetyReport, poiRequestRemoval, poiAdminReview, poiAdminHandleRemoval, poiAdminRemoveWanted, poiAdminSetConfig, submissionId, removePublic, settings }
+module.exports = { poiSubmitReport, poiUpdateReport, poiMyReportAction, poiSubmitSafetyReport, poiRequestRemoval, poiAdminReview, poiAdminHandleRemoval, poiAdminRemoveWanted, poiAdminSetConfig, submissionId, removePublic, expireNotice, purge, tryDelete, isMissing, ms, settings }

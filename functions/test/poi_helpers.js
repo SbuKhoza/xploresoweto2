@@ -14,7 +14,7 @@ function makeJpeg({ w = 200, h = 150, metadata = true, orientation = 1, trailing
   const parts = [Buffer.from([0xff, 0xd8])]
   if (metadata) parts.push(seg(0xe0, Buffer.concat([Buffer.from("JFIF\0", "latin1"), Buffer.alloc(30, 7)])), seg(0xe1, exifWithOrientation(orientation)), seg(0xe1, Buffer.from("http://ns.adobe.com/xap/1.0/\0XMP-AUTHOR-SECRET")), seg(0xed, Buffer.from("Photoshop 3.0\0IPTC-SECRET")), seg(0xfe, Buffer.from("COMMENT-SECRET")))
   parts.push(seg(0xdb, Buffer.concat([Buffer.from([0]), Buffer.alloc(64, 3)])), seg(0xc0, sof), seg(0xc4, Buffer.concat([Buffer.from([0x00]), Buffer.alloc(16), Buffer.from([0])])))
-  parts.push(seg(0xda, Buffer.from([3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0])), Buffer.from([0x12, 0x34, 0xff, 0x00, 0x56, 0xff, 0xd0, 0x78]), Buffer.from([0xff, 0xd9]))
+  parts.push(seg(0xda, Buffer.from([3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0])), Buffer.from([0x12, 0x34, 0xff, 0x00, 0x56, 0xff, 0xd0, 0x78]), Buffer.alloc(Math.ceil((Math.ceil(w / 8) * Math.ceil(h / 8)) / 8), 0x11), Buffer.from([0xff, 0xd9]))
   if (trailing) parts.push(Buffer.from("TRAILING-SECRET-DATA"))
   return Buffer.concat(parts)
 }
@@ -58,4 +58,24 @@ function poiEnv({ enabled = true } = {}) {
   }
   return { env, sa }
 }
-module.exports = { makeJpeg, makePng, makeWebp, report, PRIVATE_MARKERS, poiEnv, exifWithOrientation, seg, T0 }
+// Review calls are version-bound. Most flow tests just want "the current version", so this fills expectedVersion / expectedRevisionId from the stored
+// document when a test did not set them (the tests that exercise STALE requests pass explicit values, which are never overridden).
+function autoBind(poi) {
+  const fb = require("../src/lib/firebase"), orig = poi.poiAdminReview
+  poi.poiAdminReview = async (request) => {
+    const d = request.data || {}
+    if (["record_checks", "approve", "approve_revision", "reject_revision"].includes(d.action) && d.id) {
+      const s = await fb.db().collection("poi-submissions").doc(d.id).get()
+      if (s.exists) {
+        const x = s.data(), data = { ...d }
+        if (data.expectedVersion === undefined && d.action !== "reject_revision") data.expectedVersion = x.version || 1
+        if (data.expectedRevisionId === undefined && x.status === "published" && x.pendingRevision && d.action !== "approve") data.expectedRevisionId = x.pendingRevision.revisionId
+        if (data.expectedRevisionId === undefined && d.action === "approve") { /* original approval */ }
+        return orig({ ...request, data })
+      }
+    }
+    return orig(request)
+  }
+  return orig
+}
+module.exports = { autoBind, makeJpeg, makePng, makeWebp, report, PRIVATE_MARKERS, poiEnv, exifWithOrientation, seg, T0 }

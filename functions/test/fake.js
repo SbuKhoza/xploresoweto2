@@ -133,19 +133,31 @@ class FakeAuth {
   async revokeRefreshTokens(uid) { this.revoked.push(uid) }
 }
 class FakeBucket {
-  constructor() { this.name = "xploresoweto.firebasestorage.app"; this.files = new Set(); this.copies = []; this.blobs = new Map(); this.meta = new Map(); this.deleted = [] }
+  constructor() { this.name = "xploresoweto.firebasestorage.app"; this.files = new Set(); this.copies = []; this.blobs = new Map(); this.meta = new Map(); this.deleted = []; this.failures = []; this.hooks = {}; this.ops = [] }
+  // failures: [{ op: "delete"|"copy"|"save"|"list", match: (path) => bool, times?: n }] injects a temporary Storage error (default: every time)
+  failNext(op, match = () => true, times = Infinity) { this.failures.push({ op, match, times }) }
+  async _op(op, path) { this.ops.push([op, path]); if (this.hooks[op]) await this.hooks[op](path); this._maybeFail(op, path) } // hooks let a test run another request in the middle of this one
+  _maybeFail(op, path) { const f = this.failures.find((x) => x.op === op && x.times > 0 && x.match(path)); if (f) { f.times--; throw Object.assign(new Error(`injected ${op} failure: ${path}`), { code: 503 }) } }
   put(path, buf, meta = {}) { this.files.add(path); if (buf) this.blobs.set(path, Buffer.from(buf)); this.meta.set(path, { size: buf ? buf.length : 0, timeCreated: new Date(clock.now().getTime()).toISOString(), ...meta }); return this }
-  async getFiles({ prefix = "" } = {}) { return [[...this.files].filter((p) => p.startsWith(prefix)).map((p) => this.file(p))] }
+  age(path, ms) { const m = this.meta.get(path); m.timeCreated = new Date(clock.now().getTime() - ms).toISOString() }
+  async getFiles({ prefix = "", maxResults, pageToken, autoPaginate = true } = {}) {
+    this._maybeFail("list", prefix)
+    const all = [...this.files].filter((p) => p.startsWith(prefix) && (!pageToken || p > pageToken)).sort() // the token is the last name returned, as in GCS
+    const slice = maxResults ? all.slice(0, maxResults) : all, more = maxResults && maxResults < all.length
+    const files = slice.map((p) => { const f = this.file(p); f.metadata = { timeCreated: (this.meta.get(p) || {}).timeCreated, size: String((this.meta.get(p) || {}).size ?? 0) }; return f })
+    return autoPaginate === false ? [files, more ? { pageToken: slice[slice.length - 1] } : null, {}] : [files]
+  }
   file(path) {
     const b = this
     return {
       path, name: path,
-      async copy(dest) { if (!b.files.has(path)) throw new Error(`source missing: ${path}`); b.files.add(dest.path); b.copies.push([path, dest.path]); if (b.blobs.has(path)) b.blobs.set(dest.path, b.blobs.get(path)); b.meta.set(dest.path, { ...(b.meta.get(path) || {}) }) },
-      async exists() { return [b.files.has(path)] },
-      async download() { if (!b.files.has(path)) throw new Error(`missing: ${path}`); return [b.blobs.get(path) || Buffer.alloc(0)] },
-      async getMetadata() { if (!b.files.has(path)) throw new Error(`missing: ${path}`); return [{ size: String((b.meta.get(path) || {}).size ?? 0), timeCreated: (b.meta.get(path) || {}).timeCreated }] },
-      async save(buf, opts = {}) { b.put(path, buf, { contentType: opts.contentType }) },
-      async delete() { b.files.delete(path); b.blobs.delete(path); b.deleted.push(path) },
+      async copy(dest) { await b._op("copy", dest.path); if (!b.files.has(path)) throw Object.assign(new Error(`source missing: ${path}`), { code: 404 }); b.files.add(dest.path); b.copies.push([path, dest.path]); if (b.blobs.has(path)) b.blobs.set(dest.path, b.blobs.get(path)); b.meta.set(dest.path, { ...(b.meta.get(path) || {}), timeCreated: new Date(clock.now().getTime()).toISOString() }) },
+      async setMetadata(m) { if (!b.files.has(path)) throw Object.assign(new Error(`missing: ${path}`), { code: 404 }); const cur = b.meta.get(path) || {}; b.meta.set(path, { ...cur, custom: { ...(cur.custom || {}), ...((m && m.metadata) || {}) } }) },
+      async exists() { b.ops.push(["exists", path]); return [b.files.has(path)] },
+      async download() { b.ops.push(["download", path]); if (!b.files.has(path)) throw Object.assign(new Error(`missing: ${path}`), { code: 404 }); return [b.blobs.get(path) || Buffer.alloc(0)] },
+      async getMetadata() { if (!b.files.has(path)) throw Object.assign(new Error(`missing: ${path}`), { code: 404 }); const m = b.meta.get(path) || {}; return [{ size: String(m.size ?? 0), timeCreated: m.timeCreated, contentType: m.contentType, metadata: m.custom || {} }] },
+      async save(buf, opts = {}) { await b._op("save", path); b.put(path, buf, { contentType: opts.contentType }) },
+      async delete() { await b._op("delete", path); if (!b.files.has(path)) throw Object.assign(new Error(`No such object: ${path}`), { code: 404 }); b.files.delete(path); b.blobs.delete(path); b.deleted.push(path) },
     }
   }
 }

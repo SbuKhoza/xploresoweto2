@@ -11,8 +11,9 @@ Rules are in marked `// BEGIN poi … // END poi` blocks in `security-rules/fire
 
 ## Storage
 - `poi-pending/{uid}/{uploadId}/{file}`: create only if `resource == null`, verified email, `uid == auth.uid`, image/(jpeg|png|webp), < 5 MB, `uploadId ~ ^[A-Za-z0-9_-]{8,64}$`, `file ~ ^[A-Za-z0-9_-]{6,48}\.(jpg|jpeg|png|webp)$`; owner may delete; **no read/list/update**.
-- `poi-review/{id}/{file}`: active Super Admin read; no client write.
-- `poi-published/{id}/{file}`: `get` by path; no list; no client write.
+- `poi-review/{id}/{op}/{file}`: active Super Admin read; no client write.
+- `poi-published/{id}/{op}/{file}`: `get` by path only while the object's `expiresAtMs` metadata is in the future (missing stamp = denied); no list; no client write. `{op}` is a random 128-bit folder created per approval.
+- `poi-public/{id}` `get`: also requires `expiresAt > request.time`. `list` cannot compare a stored time with `request.time`, so list results are bounded by the sweep and the clients' own filtering.
 - Legacy `person-of-interest/*` still denied.
 Note: the content-type rule is client-declared; real content is validated server-side (pending uploads are never trusted or published directly).
 

@@ -15,3 +15,10 @@
 Coverage map to the brief: submission and validation (`poi_flow`, `poi-ui`); wanted submissions rejected for ordinary/editor/org-owner/Super Admin (`poi_flow`); cross-user denial; unapproved never public; private-field isolation (public doc, audit); moderation authorisation (user, editor, org owner, ex-admin, claim-only); safe transitions; duplicates/idempotency/limits; withdrawal/resolution/revision; legacy (`poi_legacy`); image upload/publication security (`poi_image`, `poi_flow`); expiry/withdrawn (`poi_flow` sweep, `poi-ui`); search/filters/My Reports/Community navigation/flag-off/popup registry/offline-cache isolation (`poi-ui`); CMS moderation (`poi.test.jsx`, e2e); Malloya exclusion (`poi_flow`); environment isolation (existing `environment.test.js` guards extended + `verify-bundle`); existing regression suites above.
 
 Not covered by any executed test: real devices, the emulator rules, a real Storage bucket (the fake bucket is used), Cloud Scheduler, real image-picker output, CORS for `getBlob` in the CMS (see `cors.json`; verify on staging).
+
+
+## Reliability correction (this change)
+* Functions: `npm test` in `functions/`: 644 tests, 0 failures (new `poi_reliability.test.js`: 31 tests; image checks; updated flow tests).
+* Rules lint passes. The Firebase emulator rules tests (including the new expiry cases in `security-rules/test/poi.rules.test.js`) were NOT run in the sandbox (no emulator available): they must be run before deployment. Static rules tests pass.
+* CMS: vitest 382/382, lint 0 errors (9 pre-existing warnings), `build:staging` and `verify:bundle:staging` pass, e2e 41/41 (one earlier run showed 40/41; three consecutive reruns 41/41; the failing check was not captured).
+* Mobile app: no source change; the OTA/native guard test passes.

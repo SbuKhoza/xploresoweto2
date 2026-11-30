@@ -28,13 +28,13 @@ test("private collections are readable only by the owner or an ACTIVE Super Admi
   assert.match(fsRules, /request\.query\.limit <= 20/)
 })
 test("public reads are bounded and conditional: published only, listable only, limit <= 50", () => {
-  assert.match(fsRules, /poi-public[\s\S]*?allow get: if resource\.data\.status == 'published'/); assert.match(fsRules, /poi-public[\s\S]*?allow list: if resource\.data\.status == 'published' && request\.query\.limit <= 50/)
+  assert.match(fsRules, /poi-public[\s\S]*?allow get: if resource\.data\.status == 'published' && resource\.data\.expiresAt > request\.time/); assert.match(fsRules, /poi-public[\s\S]*?allow list: if resource\.data\.status == 'published' && request\.query\.limit <= 50/)
   assert.match(fsRules, /poi-wanted-notices[\s\S]*?allow list: if resource\.data\.get\('listable', false\) == true && request\.query\.limit <= 50/)
 })
 test("Storage: pending uploads are create-only, owner-scoped, image-only, size- and name-restricted, never readable; published is get-only", () => {
   const pend = stRules.match(/match \/poi-pending[\s\S]*?\n\s*\}/)[0]
   assert.ok(!/allow (read|get|list)/.test(pend)); assert.match(pend, /resource == null && verified\(\) && request\.auth\.uid == uid && isImage\(\) && underMB\(5\)/); assert.match(pend, /jpg\|jpeg\|png\|webp/)
-  assert.match(stRules, /poi-review[^\n]*allow read: if isActiveSuperAdmin\(\);/); assert.match(stRules, /poi-published[^\n]*allow get: if true;/)
+  assert.match(stRules, /poi-review\/\{id\}\/\{op\}\/\{file\}[^\n]*allow read: if isActiveSuperAdmin\(\);/); assert.match(stRules, /poi-published\/\{id\}\/\{op\}\/\{file\}[^\n]*allow get: if 'expiresAtMs' in resource\.metadata && int\(resource\.metadata\.expiresAtMs\) > request\.time\.toMillis\(\);/); assert.ok(!/poi-published[^\n]*allow get: if true/.test(stRules), "no unconditional public read")
   assert.ok(!/allow (write|create|update)/.test(stRules.replace(pend, "")), "no client write to review or published")
   assert.ok(!/allow list/.test(stRules) && !/person-of-interest/.test(stRules), "nothing lists, legacy folder not granted")
 })
