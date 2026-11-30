@@ -1,0 +1,11 @@
+# Real-device test checklist (staging, fictional people only; flag ON in a dev/staging build; server switch ON)
+**Setup** [ ] staging Firebase [ ] test account verified [ ] CMS Super Admin open [ ] indexes READY [ ] Community → "Person of Interest" card visible only with flag ON.
+**Navigation** [ ] Community card opens one header, no duplicate; back works; bottom nav intact [ ] flag OFF build: card and route absent.
+**Empty states** [ ] Missing: "No active reports" [ ] Wanted: "No official notices" [ ] airplane mode: offline message, no stale notices [ ] pull to refresh on screen and on Community.
+**Report** [ ] each step validates; ID number / email / link / phone in public text refused [ ] unknown age allowed [ ] 1–5 photos from gallery; 6th blocked; permission denied message [ ] progress bar; kill the app mid-upload → no report created, no leftover public data [ ] airplane mode mid-upload → retry succeeds without duplicate [ ] double-tap Submit → one report [ ] review screen separates public/private and mentions SAPS [ ] confirmation "pending review".
+**Safeguarding** [ ] child/unknown age/vulnerable/concern shows extra-checks note and GBV number [ ] CMS refuses approval until guardian/police + no-concern checks recorded.
+**Moderation (CMS)** [ ] photos load, EXIF location absent on downloaded published copy [ ] record checks → approve → appears in app within 5 min/pull [ ] wording with address refused until edited [ ] request corrections → My Reports shows message → Respond → back in queue [ ] reject with reason [ ] remove unsafe → gone from app after refresh, photo URL 403/404.
+**My Reports** [ ] only own reports; another account sees none of them [ ] withdraw → disappears from Missing; person found → hidden immediately [ ] edit of a published report waits for approval; live notice unchanged.
+**Private help** [ ] "Send private information" works, never shown publicly or to poster; daily limit message [ ] removal request shows as urgent in CMS.
+**Safety UI** [ ] tel: links dial correct numbers [ ] guidance never suggests approaching anyone [ ] no popups appear during forms/sheets [ ] full-screen viewer swipe/close; TalkBack/VoiceOver labels; large font; small screen; safe areas (notch) ; dark mode not broken.
+**Regression** [ ] Home, Xplore, Malloya, Profile, Popups, refresh unchanged.
