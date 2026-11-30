@@ -7,6 +7,8 @@ import {
 import { useState, useEffect, useMemo } from "react"
 import { useScrollTracking, AnimatedFlatList } from "../BottomNav"
 import { useOfflineData } from "../../hooks/useOfflineData"
+import { usePullRefresh } from "../../hooks/usePullRefresh"
+import { refreshContent } from "../../utils/appRefresh"
 import { normalizeListings } from "../../utils/listingData"
 import { Ionicons } from "@expo/vector-icons"
 import OfflineIndicator from "../OfflineIndicator"
@@ -46,6 +48,7 @@ const Emergency = () => {
   const offlineOptions = useMemo(() => ({ maxAgeMinutes: 60, enableBackgroundRefresh: true }), [])
 
   const { data: rawContacts, loading, error, isOffline, lastUpdated, refresh } = useOfflineData("emergency", offlineOptions)
+  const pull = usePullRefresh(() => refreshContent(() => refresh({ force: true })), { accent: HIGHLIGHT })
   // Normalised for the emergency schema (utils/listingData.js): text is text, `order` is a number or null.
   const allContacts = useMemo(() => normalizeListings("emergency", rawContacts), [rawContacts])
 
@@ -271,7 +274,7 @@ const Emergency = () => {
         renderItem={renderItem}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} colors={[HIGHLIGHT]} tintColor={HIGHLIGHT} />}
+        refreshControl={<RefreshControl {...pull} />}
         ListEmptyComponent={() => (
           <View style={styles.emptyContainer}>
             <View style={styles.emptyIconWrap}>

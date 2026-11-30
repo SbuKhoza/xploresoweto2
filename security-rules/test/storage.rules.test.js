@@ -1,6 +1,6 @@
 "use strict"
 const { assertFails, assertSucceeds } = require("@firebase/rules-unit-testing")
-const { ref, uploadBytes, deleteObject } = require("firebase/storage")
+const { ref, uploadBytes, deleteObject, getDownloadURL, listAll } = require("firebase/storage")
 const { makeEnv, seed, as } = require("./helpers")
 
 const bytes = (n = 100) => new Uint8Array(n)
@@ -50,5 +50,16 @@ describe("Storage rules (Stage 1, proposed)", () => {
   })
   it("person-of-interest uploads are closed (feature excluded from launch)", async () => {
     await assertFails(put(st("alice"), "person-of-interest/alice/p.png")); await assertFails(put(st("alice"), "person-of-interest/p.png")); await assertFails(put(st("root", SA), "person-of-interest/p.png"))
+  })
+  it("popup images (NOT EXECUTED here: needs the emulator): public get, Super Admin only list/write/delete, image types, 3 MB cap", async () => {
+    const f = "popups/camp1/banner.png"
+    await assertSucceeds(put(st("root", SA), f))
+    await assertSucceeds(uploadBytes(ref(st("root", SA), "popups/camp1/b.webp"), bytes(), { contentType: "image/webp" }))
+    await assertFails(put(st("root", SA), "popups/camp1/big.png", bytes(3 * 1024 * 1024 + 1))); await assertFails(put(st("root", SA), "popups/camp1/x.html", bytes(), { contentType: "text/html" }))
+    for (const who of [st(), st("alice"), st("ed", ED), st("ownerA"), st("exSA", SA)]) { await assertFails(put(who, "popups/camp1/evil.png")); await assertFails(deleteObject(ref(who, f))) }
+    await assertSucceeds(getDownloadURL(ref(st(), f)))                                  // the app can show an image it holds the address of
+    await assertFails(listAll(ref(st(), "popups/camp1"))); await assertFails(listAll(ref(st("alice"), "popups")))   // inactive campaigns' images are not discoverable
+    await assertSucceeds(listAll(ref(st("root", SA), "popups/camp1")))
+    await assertSucceeds(deleteObject(ref(st("root", SA), f)))
   })
 })

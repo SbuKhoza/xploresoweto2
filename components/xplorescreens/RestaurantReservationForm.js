@@ -9,8 +9,10 @@ import DateTimePicker from "@react-native-community/datetimepicker"
 import { callFunction, alertCallableError } from "../../utils/callable"
 import { newRequestId, toYMD } from "../../utils/requestId"
 import { formatPrice, reservationEligibility, toTableOptions, toText } from "../../utils/listingData"
+import { usePopupBlocker } from "../../utils/popupGuards"
 
 const RestaurantReservationForm = ({ visible, onClose, restaurant }) => {
+  usePopupBlocker(visible)   // popups wait while this is open
   const [reservationDate, setReservationDate] = useState(new Date())
   const [reservationTimeString, setReservationTimeString] = useState("19:00")
   const [guests, setGuests] = useState(2)

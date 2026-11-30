@@ -1,10 +1,10 @@
 "use client"
 
 import {
-  Text, View, TextInput, TouchableOpacity, ScrollView, Alert, Image,
+  Text, View, TextInput, TouchableOpacity, ScrollView, Alert, Image, RefreshControl,
   ActivityIndicator, KeyboardAvoidingView, Platform, Modal,
 } from "react-native"
-import { useState, useEffect, useMemo } from "react"
+import { useState, useEffect, useMemo, useRef } from "react"
 import { Ionicons } from "@expo/vector-icons"
 import { LinearGradient } from "expo-linear-gradient"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
@@ -24,6 +24,9 @@ import { uriToBlob } from "../utils/uriToBlob"
 import KasiPicker from "../components/KasiPicker"
 import { useEnrollment } from "../utils/enrollment"
 import { useScrimScrollProps } from "../components/StatusBarScrim"
+import { usePullRefresh } from "../hooks/usePullRefresh"
+import { refreshContent } from "../utils/appRefresh"
+import { usePopupBlocker } from "../utils/popupGuards"
 
 // ── Design tokens (mirror tailwind.config.js / Home) ────────────────────────
 const TEAL  = "#1B4D5C"
@@ -201,6 +204,23 @@ export default function Profile() {
     [profileData, savedProfile]
   )
 
+  // Pull-to-refresh re-reads the profile document. Unsaved edits are never overwritten, and a failure changes nothing on screen.
+  const dirtyRef = useRef(false)
+  dirtyRef.current = isDirty
+  usePopupBlocker(isDirty || showFullScreenImage)   // never over unsaved edits or the full-screen photo
+  const pull = usePullRefresh(() => refreshContent(async () => {
+    const currentUser = auth.currentUser
+    if (!currentUser || dirtyRef.current) return true
+    try {
+      const userDoc = await getDoc(doc(db, "users", currentUser.uid))
+      const userData = userDoc.exists() ? userDoc.data() : {}
+      const loaded = { name: userData.displayName || currentUser.displayName || "", email: userData.email || currentUser.email || "", phone: userData.phone || "", city: userData.city || userData.kasi || "" }
+      if (userData.photoURL) setPhotoURL(userData.photoURL)
+      if (!dirtyRef.current) { setProfileData(loaded); setSavedProfile(loaded) }
+      return true
+    } catch { return false }
+  }))
+
   const pwdCheck = useMemo(() => validatePassword(passwordData.newPassword), [passwordData.newPassword])
   const pwdMatch = passwordData.confirmPassword.length > 0 && passwordData.newPassword === passwordData.confirmPassword
 
@@ -363,7 +383,8 @@ export default function Profile() {
 
   return (
     <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : "height"}>
-      <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 120 }} {...scrimScroll}>
+      <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 120 }} {...scrimScroll}
+        refreshControl={<RefreshControl {...pull} progressViewOffset={insets.top} />}>
 
         {/* ── Hero ── */}
         <LinearGradient

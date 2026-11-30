@@ -6,6 +6,8 @@ import {
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons"
 import { useScrollTracking, AnimatedFlatList } from "../BottomNav"
 import { useOfflineData } from "../../hooks/useOfflineData"
+import { usePullRefresh } from "../../hooks/usePullRefresh"
+import { refreshContent } from "../../utils/appRefresh"
 import OfflineIndicator from "../OfflineIndicator"
 import { normalizeListings } from "../../utils/listingData"
 
@@ -33,6 +35,7 @@ const Transport = () => {
 
   const offlineOptions = useMemo(() => ({ maxAgeMinutes: 30, enableBackgroundRefresh: true }), [])
   const { data, loading, isOffline, lastUpdated, refresh } = useOfflineData("transport", offlineOptions)
+  const pull = usePullRefresh(() => refreshContent(() => refresh({ force: true })))
 
   // Fully dynamic: only active routes from Firestore, ordered by the CMS `order` field
   const routes = useMemo(
@@ -219,7 +222,7 @@ const Transport = () => {
         renderItem={renderItem}
         contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 120 }}
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} colors={["#E8600A"]} tintColor="#E8600A" />}
+        refreshControl={<RefreshControl {...pull} />}
         ListEmptyComponent={() => (
           <View className="items-center py-16">
             <View className="w-20 h-20 rounded-3xl bg-teal-light justify-center items-center mb-4">

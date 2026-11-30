@@ -13,6 +13,8 @@ import {
 } from "react-native"
 import { getUserLocation, reverseGeocode } from "../../utils/getLocation"
 import { useOfflineData } from "../../hooks/useOfflineData"
+import { usePullRefresh } from "../../hooks/usePullRefresh"
+import { refreshContent } from "../../utils/appRefresh"
 
 const getEskomStage = async () => {
   try {
@@ -53,7 +55,6 @@ const ImprovedEskom = () => {
   const [detectedSuburb, setDetectedSuburb] = useState(null)
   const [filteredData, setFilteredData] = useState([])
   const [loadingLocation, setLoadingLocation] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
   const [currentStage, setCurrentStage] = useState(0)
   const [selectedSuburb, setSelectedSuburb] = useState(null)
   const [currentDay] = useState(getCurrentDay())
@@ -104,13 +105,12 @@ const ImprovedEskom = () => {
     setFilteredData(filtered)
   }, [searchQuery, schedules])
 
-  const handleRefresh = async () => {
-    setRefreshing(true)
-    await refresh()
-    const liveStage = await getEskomStage()
-    setCurrentStage(liveStage)
-    setRefreshing(false)
-  }
+  // pull-to-refresh and the retry button share one guarded refresh (no overlap, content kept on failure)
+  const pull = usePullRefresh(() => refreshContent(
+    () => refresh({ force: true }),
+    async () => { try { setCurrentStage(await getEskomStage()); return true } catch { return false } },
+  ))
+  const handleRefresh = pull.onRefresh
 
   const renderCurrentSchedule = (schedule) => {
     if (currentStage === 0) {
@@ -258,7 +258,7 @@ const ImprovedEskom = () => {
           keyExtractor={(item) => item.suburb || Math.random().toString()}
           renderItem={renderSchedule}
           ListEmptyComponent={renderEmptyState}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
+          refreshControl={<RefreshControl {...pull} />}
           showsVerticalScrollIndicator={false}
         />
       )}

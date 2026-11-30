@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context"
 import GlossyBackground from "./GlossyBackground"
 import { getKasiOptions } from "../utils/townshipList"
 import { useTownships } from "../hooks/useTownships"
+import { usePopupBlocker } from "../utils/popupGuards"
 
 const BRAND = "#E8600A"
 const TEAL = "#1B4D5C"
@@ -19,6 +20,7 @@ const rowShadow = {
  *   <KasiPicker visible value={city} onClose={...} onSelect={(name) => ...} />
  */
 const KasiPicker = ({ visible, value, onClose, onSelect }) => {
+  usePopupBlocker(visible)   // popups wait while this is open
   const insets = useSafeAreaInsets()
   const [query, setQuery] = useState("")
   const { townships } = useTownships()   // dynamic + cached offline; hidden townships are excluded

@@ -8,6 +8,8 @@ import TownshipCard from "../components/township/TownshipCard"
 import DynamicHero, { CREAM } from "../components/DynamicHero"
 import { useScreenBack } from "../hooks/useScreenBack"
 import { useTownships } from "../hooks/useTownships"
+import { usePullRefresh } from "../hooks/usePullRefresh"
+import { refreshContent } from "../utils/appRefresh"
 
 const TEAL = "#1B4D5C"
 const BRAND = "#E8600A"
@@ -26,6 +28,7 @@ export default function SowetoTownships() {
   const { height: screenH } = useWindowDimensions()
   const goBack = useScreenBack()
   const { townships: all, loading, isOffline, refresh } = useTownships()
+  const pull = usePullRefresh(() => refreshContent(() => refresh({ force: true })))   // keeps the search text, the list and the scroll position
   const [query, setQuery] = useState("")
   const [active, setActive] = useState(null)
   const [activeIdx, setActiveIdx] = useState(0)
@@ -97,7 +100,7 @@ export default function SowetoTownships() {
       <AnimatedFlatList
         data={data}
         keyExtractor={(item) => item.info.key}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} colors={[BRAND]} tintColor={BRAND} progressViewOffset={insets.top} />}
+        refreshControl={<RefreshControl {...pull} colors={[BRAND]} tintColor={BRAND} progressViewOffset={insets.top} />}
         renderItem={renderItem}
         numColumns={2}
         columnWrapperStyle={{ justifyContent: "space-between", paddingHorizontal: 22 }}

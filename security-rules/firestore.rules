@@ -89,6 +89,51 @@ service cloud.firestore {
         if coll in publicCollections() && isStaff();
     }
 
+    // BEGIN popups (CMS-managed popup campaigns; docs/POPUPS.md)
+    // Read: anyone may read ACTIVE campaigns, and a list query must carry isActive == true AND a limit of at most 50 (rules are not filters, and
+    //       an unbounded list is refused, which keeps read costs bounded). Only an active Super Admin may read inactive campaigns.
+    // Write: ACTIVE SUPER ADMIN ONLY. Platform editors, organisation members and ordinary users get nothing here; no new role is introduced.
+    //        (If a dedicated campaign-manager role is wanted later it needs its own explicit grant here.)
+    // Strict shape, types, lengths and bounds. Scheduling (startAt/endAt) is evaluated by the app on the device, so an active campaign's content is
+    // readable before its start time: scheduling is NOT a confidentiality control.
+    function popupText(d, k, max) { return d.get(k, null) == null || (d.get(k, null) is string && d.get(k, null).size() <= max); }
+    function popupHasText(d, k) { return d.get(k, null) is string && d.get(k, null).size() > 0; }
+    function popupUrl(d, k, max, re) { return d.get(k, null) == null || (d.get(k, null) is string && d.get(k, null).size() <= max && d.get(k, null).matches(re)); }
+    function validPopup(d) {
+      return d.keys().hasOnly(['name', 'title', 'description', 'imageUrl', 'externalUrl', 'buttonText', 'targetScreens', 'allScreens', 'isActive', 'priority',
+                               'frequency', 'autoDismiss', 'displayDurationSeconds', 'showCountdown', 'startAt', 'endAt', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && d.keys().hasAll(['name', 'targetScreens', 'allScreens', 'isActive', 'priority', 'frequency', 'autoDismiss', 'displayDurationSeconds', 'showCountdown', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 80
+        && popupText(d, 'title', 80) && popupText(d, 'description', 600) && popupText(d, 'buttonText', 24)
+        && popupUrl(d, 'imageUrl', 2000, '^https://[^/?#@\\s]+([/?#]\\S*)?$')
+        && popupUrl(d, 'externalUrl', 2048, '^https?://[^/?#@\\s]+([/?#]\\S*)?$')
+        && (popupHasText(d, 'title') || popupHasText(d, 'description') || popupHasText(d, 'imageUrl'))
+        && d.isActive is bool && d.allScreens is bool
+        && d.targetScreens is list && d.targetScreens.size() <= 30
+        && d.targetScreens.hasOnly(['home', 'xplore', 'townships', 'malloya', 'profile', 'community', 'news', 'events', 'eskom', 'accommodation', 'restaurants',
+                                    'attractions', 'recreation', 'business', 'transport', 'healthcare', 'publicservices'])
+        && (d.allScreens == true || d.targetScreens.size() > 0)
+        && d.priority is int && d.priority >= 0 && d.priority <= 100
+        && d.frequency in ['visit', 'session', 'daily', 'install']
+        && d.autoDismiss is bool && d.showCountdown is bool
+        && (d.autoDismiss == true
+            ? (d.displayDurationSeconds is int && d.displayDurationSeconds >= 1 && d.displayDurationSeconds <= 300)
+            : (d.displayDurationSeconds == null && d.showCountdown == false))
+        && (d.get('startAt', null) == null || d.startAt is timestamp)
+        && (d.get('endAt', null) == null || d.endAt is timestamp)
+        && (d.get('startAt', null) == null || d.get('endAt', null) == null || d.endAt > d.startAt)
+        && d.createdAt is timestamp && d.updatedAt is timestamp && d.updatedAt == request.time
+        && d.createdBy is string && d.createdBy.size() <= 128 && d.updatedBy == request.auth.uid;
+    }
+    match /popups/{popupId} {
+      allow get: if resource.data.isActive == true || isActiveSuperAdmin();
+      allow list: if isActiveSuperAdmin() || (resource.data.isActive == true && request.query.limit <= 50);
+      allow create: if isActiveSuperAdmin() && validPopup(request.resource.data) && request.resource.data.createdAt == request.time && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isActiveSuperAdmin() && validPopup(request.resource.data) && request.resource.data.createdAt == resource.data.createdAt && request.resource.data.createdBy == resource.data.createdBy;
+      allow delete: if isActiveSuperAdmin();
+    }
+    // END popups
+
     // ---------------------------------------------------------------- users (private)
     match /users/{uid} {
       allow get: if isSelf(uid);              // own profile only

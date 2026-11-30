@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react"
-import { Text, View, TouchableOpacity, StatusBar } from "react-native"
+import { Text, View, TouchableOpacity, StatusBar, RefreshControl } from "react-native"
 import { SafeAreaView } from "react-native-safe-area-context"
 import { useNavigation } from "@react-navigation/native"
 import FontAwesome from "react-native-vector-icons/FontAwesome"
@@ -10,6 +10,8 @@ import { getDocs } from "firebase/firestore"
 import { publicCollectionRef } from "../utils/publicContent"
 import { DEFAULT_XPLORE_MENU } from "../utils/defaultXploreMenu"
 import { useScrollTracking, AnimatedFlatList } from "../components/BottomNav"
+import { usePullRefresh } from "../hooks/usePullRefresh"
+import { refreshContent } from "../utils/appRefresh"
 
 // Same rotating tile-color scheme used on the Community hub, so a card in
 // Xplore and a card in Community read as the same design system.
@@ -30,17 +32,18 @@ export default function Xplore() {
 
   const scrollProps = useScrollTracking()
 
-  const fetchXploreMenuData = async () => {
+  // background = pull-to-refresh: no full-screen loader and a failure leaves the current menu untouched
+  const fetchXploreMenuData = async (background = false) => {
+    const quiet = background === true
     try {
-      setDataLoading(true)
-      setError(null)
+      if (!quiet) { setDataLoading(true); setError(null) }
 
       const snapshot = await getDocs(publicCollectionRef("xplore-menu"))
 
       if (snapshot.empty) {
         // Empty database: fall back to the built-in category shortcuts (navigation only, no content)
         setExploreItems(DEFAULT_XPLORE_MENU)
-        return
+        return true
       }
 
       const menuItems = []
@@ -51,14 +54,18 @@ export default function Xplore() {
 
       menuItems.sort((a, b) => (a.order || 0) - (b.order || 0))
       setExploreItems(menuItems)
+      return true
     } catch (err) {
       console.error("Error fetching xplore menu data:", err)
+      if (quiet) return false
       setError("Failed to load menu items")
       setExploreItems([])
+      return false
     } finally {
-      setDataLoading(false)
+      if (!quiet) setDataLoading(false)
     }
   }
+  const pull = usePullRefresh(() => refreshContent(() => fetchXploreMenuData(true)))
 
   useEffect(() => { fetchXploreMenuData() }, [])
 
@@ -137,7 +144,7 @@ export default function Xplore() {
         </View>
         <Text className="text-lg font-extrabold text-ink mb-1.5">Oops!</Text>
         <Text className="text-sm text-muted text-center mb-5">{error}</Text>
-        <TouchableOpacity className="bg-brand px-6 py-3 rounded-2xl" onPress={fetchXploreMenuData} activeOpacity={0.85}>
+        <TouchableOpacity className="bg-brand px-6 py-3 rounded-2xl" onPress={() => fetchXploreMenuData()} activeOpacity={0.85}>
           <Text className="text-surface text-[14px] font-bold">Try Again</Text>
         </TouchableOpacity>
       </SafeAreaView>
@@ -154,7 +161,7 @@ export default function Xplore() {
         </View>
         <Text className="text-lg font-extrabold text-ink mb-1.5">Nothing here yet</Text>
         <Text className="text-sm text-muted text-center mb-5">Check back later or contact support</Text>
-        <TouchableOpacity className="bg-brand px-6 py-3 rounded-2xl" onPress={fetchXploreMenuData} activeOpacity={0.85}>
+        <TouchableOpacity className="bg-brand px-6 py-3 rounded-2xl" onPress={() => fetchXploreMenuData()} activeOpacity={0.85}>
           <Text className="text-surface text-[14px] font-bold">Refresh</Text>
         </TouchableOpacity>
       </SafeAreaView>
@@ -200,6 +207,7 @@ export default function Xplore() {
           columnWrapperStyle={{ justifyContent: "space-between" }}
           contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 120 }}
           showsVerticalScrollIndicator={false}
+          refreshControl={<RefreshControl {...pull} />}
           {...scrollProps}
         />
       ) : (
@@ -210,6 +218,7 @@ export default function Xplore() {
           renderItem={({ item, index }) => <ListItem item={item} index={index} />}
           contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 120 }}
           showsVerticalScrollIndicator={false}
+          refreshControl={<RefreshControl {...pull} />}
           {...scrollProps}
         />
       )}

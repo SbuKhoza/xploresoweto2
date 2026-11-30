@@ -17,7 +17,10 @@ import {
   FilterSheet, DEFAULT_FILTERS, hasActiveFilters,
 } from "./ui"
 import { openDirections } from "./openDirections"
+import { usePullRefresh } from "../../../hooks/usePullRefresh"
+import { refreshContent } from "../../../utils/appRefresh"
 import { normalizeListing, toFiniteNumber, toImageUrl } from "../../../utils/listingData"
+import { usePopupBlocker } from "../../../utils/popupGuards"
 
 /**
  * One list screen for every Xplore category (Stay, Attractions, Recreation,
@@ -49,13 +52,13 @@ const ExploreList = ({
   const [types, setTypes]               = useState([])
   const [activeTab, setActiveTab]       = useState(undefined) // undefined = not chosen yet
   const [loading, setLoading]           = useState(true)
-  const [refreshing, setRefreshing]     = useState(false)
   const [query, setQuery]               = useState("")
   const [filters, setFilters]           = useState(DEFAULT_FILTERS)
   const [filterVisible, setFilterVisible] = useState(false)
   const [favorites, setFavorites]       = useState(new Set())
   const [selected, setSelected]         = useState(null)
   const [modalVisible, setModalVisible] = useState(false)
+  usePopupBlocker(modalVisible || filterVisible)   // popups wait while this is open
   const [imageIndex, setImageIndex]     = useState(0)
   const [now, setNow]                   = useState(new Date())
 
@@ -91,16 +94,15 @@ const ExploreList = ({
         if (prev && uniqueTypes.includes(prev)) return prev
         return uniqueTypes[0] ?? ALL
       })
+      return true
     } catch {
-      setItems([])
-      setTypes([])
+      return false          // what is already on screen stays; the pull-to-refresh shows a short notice
     } finally {
       setLoading(false)
-      setRefreshing(false)
     }
   }
   useEffect(() => { fetchData() }, [])
-  const onRefresh = async () => { setRefreshing(true); await fetchData() }
+  const pull = usePullRefresh(() => refreshContent(fetchData))
 
   const sortFns = useMemo(() => {
     const m = {
@@ -168,7 +170,7 @@ const ExploreList = ({
   }
 
   // ── Loading / empty (hero stays so the back button is always there) ───────
-  if (loading && !refreshing && !items.length) {
+  if (loading && !pull.refreshing && !items.length) {
     return (
       <View className="flex-1 bg-bg">
         <Hero title={title} subtitle={subtitle} />
@@ -235,7 +237,7 @@ const ExploreList = ({
         contentContainerStyle={{ paddingBottom: 110 }}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[BRAND]} tintColor={BRAND} progressViewOffset={insets.top} />}
+        refreshControl={<RefreshControl {...pull} colors={[BRAND]} tintColor={BRAND} progressViewOffset={insets.top} />}
         ListEmptyComponent={() => (
           <EmptyState
             icon={emptyIcon}

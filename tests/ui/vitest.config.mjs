@@ -38,6 +38,7 @@ export default defineConfig({
       { find: /^react-native-safe-area-context$/, replacement: stub("safearea.jsx") },
       { find: /^@react-native-community\/datetimepicker$/, replacement: stub("datetimepicker.jsx") },
       { find: /^@react-native-async-storage\/async-storage$/, replacement: stub("asyncstorage.js") },
+      { find: /^@react-native-community\/netinfo$/, replacement: stub("netinfo.js") },
       { find: /^firebase\/firestore$/, replacement: stub("firestore.js") },
       { find: /^firebase\/auth$/, replacement: stub("auth.js") },
       { find: /^.*\/Firebase\/config$/, replacement: stub("fbconfig.js") },

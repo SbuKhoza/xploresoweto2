@@ -179,14 +179,22 @@ test("an unknown named street is acknowledged honestly and the person is asked w
   const r = await say("we're going to Mohale Street tomorrow")
   assert.ok(!r.blocks.some((b) => b.type === "verified")); assert.match(text(r), /\?/)
 })
-test("production Luna safeguards are untouched, and the security rules changed ONLY by the learning collections (deny-all) and the documented staff-read correction", () => {
+test("production Luna safeguards are untouched, and the security rules changed ONLY by the learning collections (deny-all), the documented staff-read correction and the marked popups blocks", () => {
   const { execFileSync } = require("node:child_process")
-  const git = (...args) => execFileSync("git", args, { cwd: path.join(__dirname, "..", "..") }).toString()
-  let luna, stat
-  try { luna = git("diff", "--name-only", "staging/env-foundation", "--", "functions/src/ai/luna").trim(); stat = git("diff", "--numstat", "staging/env-foundation", "--", "security-rules/firestore.rules", "security-rules/storage.rules").trim() } catch (e) { return } // baseline branch absent (e.g. a fresh clone): nothing to compare
+  const fs = require("node:fs"), os = require("node:os")
+  const repo = path.join(__dirname, "..", "..")
+  const git = (...args) => execFileSync("git", args, { cwd: repo }).toString()
+  // The popup campaign rules live between BEGIN/END markers (reviewed separately: functions/test/popups_rules_static.test.js). Everything OUTSIDE them is compared to the baseline.
+  const strip = (t) => t.replace(/^[ \t]*\/\/ BEGIN popups[\s\S]*?\/\/ END popups[^\n]*\n(?:[ \t]*\n)?/gm, "")
+  let luna, baseFs, baseSt
+  try { luna = git("diff", "--name-only", "staging/env-foundation", "--", "functions/src/ai/luna").trim(); baseFs = git("show", "staging/env-foundation:security-rules/firestore.rules"); baseSt = git("show", "staging/env-foundation:security-rules/storage.rules") } catch (e) { return } // baseline branch absent (e.g. a fresh clone): nothing to compare
   assert.equal(luna, "", "Luna must not change")
-  for (const line of stat.split("\n").filter(Boolean)) { const [, , file] = line.split("\t"); assert.match(file, /firestore\.rules$/, "storage rules must not change") }
-  const diff = git("diff", "-U0", "staging/env-foundation", "--", "security-rules/firestore.rules").split("\n")
+  const curSt = strip(fs.readFileSync(path.join(repo, "security-rules/storage.rules"), "utf8"))
+  assert.equal(curSt, strip(baseSt), "storage rules must not change outside the marked popups block")
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rules-"))
+  fs.writeFileSync(path.join(tmp, "base.rules"), strip(baseFs)); fs.writeFileSync(path.join(tmp, "cur.rules"), strip(fs.readFileSync(path.join(repo, "security-rules/firestore.rules"), "utf8")))
+  let raw; try { raw = execFileSync("git", ["diff", "--no-index", "-U0", "base.rules", "cur.rules"], { cwd: tmp }).toString() } catch (e) { raw = e.stdout ? e.stdout.toString() : "" }
+  const diff = raw.split("\n")
   const norm = (l) => l.slice(1).trim()
   // The ONE intentional loosening: active platform staff may read every document in the public-content allow-list (see security-rules/test/firestore.rules.test.js).
   const STAFF_READ_REMOVED = ["match /{coll}/{docId} {", "allow read: if coll in publicCollections() && resource.data.isActive == true;", "allow create, update, delete: if coll in publicCollections() && isStaff();", "}"]

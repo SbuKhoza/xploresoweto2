@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react"
-import { NavigationContainer } from "@react-navigation/native"
+import { NavigationContainer, createNavigationContainerRef } from "@react-navigation/native"
 import { StyleSheet, StatusBar, Platform, View, ActivityIndicator, Text, TouchableOpacity } from "react-native"
 import { createNativeStackNavigator } from "@react-navigation/native-stack"
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs"
@@ -29,6 +29,9 @@ import Events from "./screens/Events"
 import BottomNav, { ScrollProvider, ScrollTrackingView } from "./components/BottomNav"
 import Header from "./components/Header"
 import OfflineIndicator from "./components/OfflineIndicator"
+import PopupHost from "./components/PopupHost"
+import RefreshNoticeHost from "./components/RefreshNoticeHost"
+import { getFocusedRouteName, setFocusedRoute, usePopupBlocker } from "./utils/popupGuards"
 import EnvironmentBanner from "./components/EnvironmentBanner"
 import Eskom from "./components/eskom/Eskom"
 import { FEATURES } from "./utils/features"
@@ -50,6 +53,16 @@ import PublicService from "./components/xplorescreens/PublicService"
 // Import auth and network utilities
 import { initializeAuth } from "./utils/persistAuth"
 import { setupNetworkListener } from "./utils/networkManager"
+
+const navigationRef = createNavigationContainerRef()
+// The route that is actually on screen (through nested stacks and tabs) decides which popup campaigns may show.
+const reportFocus = (state) => setFocusedRoute(getFocusedRouteName(state))
+
+// Popups exist only for a signed-in, enrolled person: never over sign-in, enrolment, splash or the profile-retry screen.
+const PopupLayer = () => {
+  const { status, user } = useEnrollment()
+  return status === "done" ? <PopupHost uid={user?.uid || null} /> : null
+}
 
 const Stack           = createNativeStackNavigator()
 const Tab             = createBottomTabNavigator()
@@ -287,6 +300,7 @@ const AppContent = () => {
   const [user, setUser]               = useState(null)
   const [isConnected, setIsConnected] = useState(true)
   const { isLoading: globalLoading, loadingMessage } = useLoading()
+  usePopupBlocker(globalLoading)   // popups wait while the global loader is showing
 
   useEffect(() => {
     const unsubscribeAuth    = initializeAuth(setUser, setIsLoading)
@@ -308,7 +322,7 @@ const AppContent = () => {
       />
       <ScrollProvider>
         <EnrollmentProvider user={user}>
-        <NavigationContainer>
+        <NavigationContainer ref={navigationRef} onReady={() => reportFocus(navigationRef.getRootState())} onStateChange={reportFocus}>
           <Stack.Navigator screenOptions={{ headerShown: false }}>
             <Stack.Screen name="Splash"          component={Splash}           />
             {!user && <Stack.Screen name="Authentication" component={Authentication} />}
@@ -316,9 +330,11 @@ const AppContent = () => {
             {user  && FEATURES.aiAssistant && <Stack.Screen name="SowetoAI" component={SowetoAI} />}
           </Stack.Navigator>
         </NavigationContainer>
+        <PopupLayer />
         </EnrollmentProvider>
         {!isConnected && <OfflineIndicator />}
         <GlobalLoader visible={globalLoading} message={loadingMessage} />
+        <RefreshNoticeHost />
         <EnvironmentBanner />
       </ScrollProvider>
     </SafeAreaProvider>

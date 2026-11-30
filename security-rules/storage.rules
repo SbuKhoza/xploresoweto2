@@ -47,6 +47,18 @@ service firebase.storage {
       allow delete: if signedIn() && request.auth.uid == uid;
     }
 
+    // BEGIN popups (popup campaign images; docs/POPUPS.md)
+    // popups/{campaignId}/{file}: anyone holding the file's address can read it (the app shows it), but the folder CANNOT be listed except by an
+    // active Super Admin, so inactive campaigns' images are not discoverable. Only an active Super Admin uploads, replaces or deletes, and only
+    // JPEG/PNG/WebP under 3 MB. NOTE: a download-token URL works for whoever holds it, whatever these rules say.
+    match /popups/{campaignId}/{file} {
+      allow get: if true;
+      allow list: if isActiveSuperAdmin();
+      allow create, update: if isActiveSuperAdmin() && isImage() && underMB(3);
+      allow delete: if isActiveSuperAdmin();
+    }
+    // END popups
+
     // ---- published media: public read; only active staff upload or remove. (Functions publish approved provider images here
     //      using the Admin SDK, which bypasses rules.)
     function publicFolder(f) {

@@ -15,7 +15,10 @@ import { publicCollectionRef } from "../../utils/publicContent"
 import { useScrollTracking, AnimatedFlatList } from "../BottomNav"
 import OfflineIndicator from "../OfflineIndicator"
 import RestaurantReservationForm from "./RestaurantReservationForm"
+import { usePullRefresh } from "../../hooks/usePullRefresh"
+import { refreshContent } from "../../utils/appRefresh"
 import { normalizeListing, reservationEligibility, toCount, toImageUrl, toRating, toText } from "../../utils/listingData"
+import { usePopupBlocker } from "../../utils/popupGuards"
 
 const { width } = Dimensions.get("window")
 
@@ -130,9 +133,9 @@ const Restaurants = () => {
   const [allRestaurants, setAllRestaurants]                   = useState([])
   const [restaurantTypes, setRestaurantTypes]                 = useState([])
   const [dataLoading, setDataLoading]                         = useState(true)
-  const [refreshing, setRefreshing]                           = useState(false)
   const [query, setQuery]                                     = useState("")
   const [filterVisible, setFilterVisible]                     = useState(false)
+  usePopupBlocker(modalVisible || filterVisible)   // popups wait while this is open
   const [filters, setFilters]                                 = useState({ openNow: false, minRating: 0, sort: "default" })
   const [now, setNow]                                         = useState(new Date())
 
@@ -189,16 +192,15 @@ const Restaurants = () => {
         if (prev && uniqueTypes.includes(prev)) return prev
         return uniqueTypes[0] ?? ALL
       })
+      return true
     } catch {
-      setAllRestaurants([])
-      setRestaurantTypes([])
+      return false          // what is already on screen stays; the pull-to-refresh shows a short notice
     } finally {
       setDataLoading(false)
-      setRefreshing(false)
     }
   }
 
-  const onRefresh = async () => { setRefreshing(true); await fetchRestaurantsData() }
+  const pull = usePullRefresh(() => refreshContent(fetchRestaurantsData))
   useEffect(() => { fetchRestaurantsData() }, [])
 
   const visibleRestaurants = useMemo(() => {
@@ -421,7 +423,7 @@ const Restaurants = () => {
   }
 
   // ── States ─────────────────────────────────────────────────────────────────
-  if (dataLoading && !refreshing && !allRestaurants.length) {
+  if (dataLoading && !pull.refreshing && !allRestaurants.length) {
     return (
       <View className="flex-1 bg-bg justify-center items-center px-10">
         <View className="w-16 h-16 rounded-[22px] bg-teal-light justify-center items-center mb-3">
@@ -614,7 +616,7 @@ const Restaurants = () => {
         contentContainerStyle={{ paddingBottom: 110 }}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[BRAND]} tintColor={BRAND} progressViewOffset={insets.top} />}
+        refreshControl={<RefreshControl {...pull} colors={[BRAND]} tintColor={BRAND} progressViewOffset={insets.top} />}
         ListEmptyComponent={() => (
           <View className="items-center py-12 px-10">
             <View className="w-16 h-16 rounded-[22px] bg-teal-light justify-center items-center mb-3">

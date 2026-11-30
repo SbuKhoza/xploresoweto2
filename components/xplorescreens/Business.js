@@ -25,6 +25,9 @@ import {
 import { ContactRow } from "./shared/detail"
 import { averageRating, normalizeListing, toImageUrl, toRating, toReview, toText } from "../../utils/listingData"
 import { openDirections } from "./shared/openDirections"
+import { usePullRefresh } from "../../hooks/usePullRefresh"
+import { refreshContent } from "../../utils/appRefresh"
+import { usePopupBlocker } from "../../utils/popupGuards"
 
 const { width } = Dimensions.get("window")
 
@@ -59,9 +62,9 @@ const Business = () => {
   const [currentImageIndex, setCurrentImageIndex] = useState(0)
   const [favorites, setFavorites] = useState(new Set())
   const [dataLoading, setDataLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
   const [modalVisible, setModalVisible] = useState(false)
   const [showReviewsDrawer, setShowReviewsDrawer] = useState(false)
+  usePopupBlocker(modalVisible || showReviewsDrawer)   // popups wait while this is open
   const [reviews, setReviews] = useState([])
   const [loadingReviews, setLoadingReviews] = useState(false)
   const [showReviewForm, setShowReviewForm] = useState(false)
@@ -126,16 +129,15 @@ const Business = () => {
       })
       setBusinesses(list)
       setBusinessTypes(Array.from(new Set(list.map((b) => b.__type).filter(Boolean))).sort())
+      return true
     } catch (error) {
-      setBusinesses([])
-      setBusinessTypes([])
+      return false          // what is already on screen stays; the pull-to-refresh shows a short notice
     } finally {
       setDataLoading(false)
-      setRefreshing(false)
     }
   }
 
-  const onRefresh = async () => { setRefreshing(true); await fetchBusinessData() }
+  const pull = usePullRefresh(() => refreshContent(fetchBusinessData))
 
   useEffect(() => { fetchBusinessData() }, [])
 
@@ -540,7 +542,7 @@ const Business = () => {
 
   // ── Loading / empty states (hero stays so back is always available) ───────
   if (dataLoading || authLoading) {
-    if (!(refreshing && businesses.length)) {
+    if (!(pull.refreshing && businesses.length)) {
       return (
         <View className="flex-1">
           <Hero title="Business" subtitle={"Local\ndirectory"} />
@@ -645,7 +647,7 @@ const Business = () => {
         contentContainerStyle={{ paddingBottom: 110 }}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[BRAND]} tintColor={BRAND} />}
+        refreshControl={<RefreshControl {...pull} colors={[BRAND]} tintColor={BRAND} />}
         ListEmptyComponent={() => (
           <EmptyState
             icon={activeMainTab === "Services" ? "hammer-wrench" : activeMainTab === "Gallery" ? "image-multiple" : "storefront"}

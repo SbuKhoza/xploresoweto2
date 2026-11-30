@@ -3,7 +3,7 @@
 // The optional "AI wording" is decided and recorded on the backend; the app only shows the AI Service Notice (utils/ai/notice.js) and the user's choice.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
-  View, Text, TextInput, TouchableOpacity, ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator, Image, Modal, Alert, Keyboard, Switch,
+  View, Text, TextInput, TouchableOpacity, ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator, Image, Modal, Alert, Keyboard, Switch, RefreshControl,
 } from "react-native"
 import { Ionicons } from "@expo/vector-icons"
 import { useNavigation } from "@react-navigation/native"
@@ -12,6 +12,9 @@ import NetInfo from "@react-native-community/netinfo"
 import { auth } from "../Firebase/config"
 import { useEnrollment, DEFAULT_GREETING } from "../utils/enrollment"
 import { callFunction, resendVerificationEmail, refreshEmailVerification } from "../utils/callable"
+import { usePullRefresh } from "../hooks/usePullRefresh"
+import { refreshContent } from "../utils/appRefresh"
+import { planMalloyRefresh } from "../utils/ai/refreshPolicy"
 import { newRequestId } from "../utils/requestId"
 import { getUserLocation } from "../utils/getLocation"
 import { createAiApi, createSendState } from "../utils/ai/aiClient"
@@ -21,6 +24,7 @@ import { assistantItemFromResponse, itemsFromConversation, blockStyle, screenFor
 import { canCallAssistant, locationDecision } from "../utils/ai/gates"
 import { learningPanel, feedbackOutcome, CORRECTION_CHOICES, LEARNING_NOTICE_TITLE, LEARNING_NOTICE_TEXT, OPT_OUT_LABEL, deleteConversationNote, deleteAllNote, ERASE_LABEL, ERASE_NOTE } from "../utils/ai/learning"
 import { TEAL, BRAND, INK, MUTED, STAR } from "../components/xplorescreens/shared/theme"
+import { usePopupBlocker } from "../utils/popupGuards"
 
 const api = createAiApi(callFunction)
 const SUGGESTIONS = [
@@ -205,10 +209,22 @@ export default function SowetoAI() {
   useEffect(() => NetInfo.addEventListener((s) => setOnline(!(s.isConnected === false || s.isInternetReachable === false))), [])
   useEffect(() => { setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60) }, [items, busy, error, locAsk])
 
-  const loadUsage = useCallback(async () => {
-    try { const u = await api.usage(); setUsage({ dailyLimit: u.dailyLimit, remainingToday: u.remainingToday }); setRetentionDays(u.retentionDays ?? null); setLuna(u.luna || null); setLearning(u.learning || null) } catch { /* usage is optional */ }
+  const fetchUsage = useCallback(async () => {
+    const u = await api.usage(); setUsage({ dailyLimit: u.dailyLimit, remainingToday: u.remainingToday }); setRetentionDays(u.retentionDays ?? null); setLuna(u.luna || null); setLearning(u.learning || null)
   }, [])
+  const loadUsage = useCallback(async () => { try { await fetchUsage() } catch { /* usage is optional */ } }, [fetchUsage])
   useEffect(() => { if (verified.allowed) loadUsage() }, [verified.allowed, loadUsage])
+
+  usePopupBlocker(busy || historyOpen || !!locAsk)   // never while an answer is being produced, history is open or a location choice is pending
+
+  // Pull-to-refresh: READ-ONLY (see utils/ai/refreshPolicy.js). The conversation, the message box and any pending request are never touched.
+  const pull = usePullRefresh(() => {
+    const plan = planMalloyRefresh({ busy, allowed: verified.allowed, online, historyOpen })
+    return refreshContent(
+      plan.usage ? async () => { try { await fetchUsage(); return true } catch { return false } } : null,
+      plan.history ? async () => { try { const r = await api.list(); setHistory((h) => ({ ...h, rows: r.conversations || [] })); return true } catch { return false } } : null,
+    )
+  })
 
   const submit = useCallback(async (raw, location) => {
     const message = String(raw || "").trim()
@@ -353,7 +369,7 @@ export default function SowetoAI() {
       ) : null}
 
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={0}>
-        <ScrollView ref={scrollRef} style={{ flex: 1 }} contentContainerStyle={{ padding: 14, paddingBottom: 8 }} keyboardShouldPersistTaps="handled">
+        <ScrollView ref={scrollRef} style={{ flex: 1 }} contentContainerStyle={{ padding: 14, paddingBottom: 8 }} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl {...pull} />}>
           {panel.showNotice && !noticeHidden ? (
             <View style={{ backgroundColor: "#fff", borderRadius: 16, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: "#D6E4E8", ...shadow }}>
               <Text style={{ color: INK, fontWeight: "800", fontSize: 14, marginBottom: 4 }}>{LUNA_NOTICE_TITLE}</Text>

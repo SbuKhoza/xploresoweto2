@@ -1,6 +1,6 @@
 import {
   Text, View, ScrollView, TextInput, TouchableOpacity,
-  Image, Dimensions, Modal, FlatList, ActivityIndicator, Keyboard,
+  Image, Dimensions, Modal, FlatList, ActivityIndicator, Keyboard, RefreshControl,
   Animated, Easing, Alert,
 } from "react-native"
 import { useState, useEffect, useRef, useCallback, useMemo } from "react"
@@ -25,6 +25,9 @@ import MalloyaLogo from "../components/MalloyaLogo"
 import { resolveTownshipResult } from "../utils/townshipSearch"
 import { useAnnouncements } from "../hooks/useAnnouncements"
 import { announcementStyle } from "../utils/announcements"
+import { usePullRefresh } from "../hooks/usePullRefresh"
+import { refreshContent } from "../utils/appRefresh"
+import { usePopupBlocker } from "../utils/popupGuards"
 
 dayjs.extend(relativeTime)
 
@@ -319,9 +322,9 @@ const Home = () => {
   const scrimScroll   = useScrimScrollProps()   // fades the status-bar background in as the page scrolls
   const [userDisplayName, setUserDisplayName] = useState("User")
   const [loading, setLoading]                 = useState(true)
-  const { townships, loading: townshipsLoading } = useTownships()   // dynamic, from Firestore
+  const { townships, loading: townshipsLoading, refresh: refreshHomescreen } = useTownships()   // dynamic, from Firestore
   const { hero, featured: featuredImage, loading: dataLoading } = useHomeContent() // hero + guide card images
-  const { announcements } = useAnnouncements()
+  const { announcements, refresh: refreshAnnouncements } = useAnnouncements()
   const topAnnouncement = announcements[0] || null
   const [activeTownship, setActiveTownship]   = useState(null)   // township info sheet
   const [activeTownshipIdx, setActiveTownshipIdx] = useState(0)
@@ -338,6 +341,7 @@ const Home = () => {
   // ── Search state ──
   const [searchQuery, setSearchQuery]         = useState("")
   const [searchVisible, setSearchVisible]     = useState(false)
+  usePopupBlocker(searchVisible || !!activeTownship)   // popups wait while search or a township sheet is open
   const [searchResults, setSearchResults]     = useState([])
   const [searchLoading, setSearchLoading]     = useState(false)
   const [searchCache, setSearchCache]         = useState(null) // all docs cached after first search
@@ -346,8 +350,14 @@ const Home = () => {
 
   // ── Top stories + events (live from Firestore — manage in CMS → Community) ──
   const feedOptions = useMemo(() => ({ maxAgeMinutes: 20, enableBackgroundRefresh: true }), [])
-  const { data: newsData }   = useOfflineData("news",   feedOptions)
-  const { data: eventsData } = useOfflineData("events", feedOptions)
+  const { data: newsData, refresh: refreshNews }     = useOfflineData("news",   feedOptions)
+  const { data: eventsData, refresh: refreshEvents } = useOfflineData("events", feedOptions)
+
+  // Pull-to-refresh: banners, townships and the guide card (one shared `homescreen` read), announcements, stories and events, plus popup campaigns.
+  // Search text, the open sheet and the scroll position are untouched; a failure keeps everything shown and only shows a short notice.
+  const pull = usePullRefresh(() => refreshContent(
+    () => refreshHomescreen({ force: true }), () => refreshAnnouncements({ force: true }), () => refreshNews({ force: true }), () => refreshEvents({ force: true }),
+  ))
 
   const stories = useMemo(() => {
     const live = (newsData || []).filter(a => a.isActive !== false && a.title)
@@ -589,7 +599,8 @@ const Home = () => {
   // ── Render ───────────────────────────────────────────────────────────────
   return (
     <>
-      <ScrollView className="flex-1" showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 110 }} {...scrimScroll}>
+      <ScrollView className="flex-1" showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 110 }} {...scrimScroll}
+        refreshControl={<RefreshControl {...pull} progressViewOffset={insets.top} />}>
 
         {/* ── Hero: Orlando Towers backdrop, greeting, weather, search ── */}
         <View style={{ paddingTop: insets.top + 10 }}>

@@ -1,6 +1,6 @@
 "use strict"
 const { assertFails, assertSucceeds } = require("@firebase/rules-unit-testing")
-const { doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, collection, query, where } = require("firebase/firestore")
+const { doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, collection, query, where, limit } = require("firebase/firestore")
 const { makeEnv, seed, as } = require("./helpers")
 
 describe("Firestore rules (Stage 1, proposed)", () => {
@@ -288,6 +288,65 @@ describe("Firestore rules (Stage 1, proposed)", () => {
       for (const ctx of [as_("alice"), as_("root", SA), anon()]) for (const p of paths) {
         await assertFails(setDoc(doc(ctx, p), { ownerUid: "alice", requests: 0 })); await assertFails(updateDoc(doc(ctx, p), { requests: 0, spentMicros: 0 })); await assertFails(deleteDoc(doc(ctx, p)))
       }
+    })
+  })
+  // ---- popups (campaigns). NOT EXECUTED in the delivery environment (no emulator): run `npm test` in security-rules/ with the Firebase emulators.
+  describe("popups (CMS campaigns)", () => {
+    const { serverTimestamp, Timestamp } = require("firebase/firestore")
+    const ok = (o = {}) => ({ name: "Summer", title: "Hello", description: "Text", imageUrl: null, externalUrl: null, buttonText: null, targetScreens: ["home"], allScreens: false, isActive: true, priority: 10,
+      frequency: "daily", autoDismiss: true, displayDurationSeconds: 5, showCountdown: false, startAt: null, endAt: null, createdAt: serverTimestamp(), updatedAt: serverTimestamp(), createdBy: "root", updatedBy: "root", ...o })
+    const seedPopups = () => env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore(); const base = { name: "n", title: "t", targetScreens: ["home"], allScreens: false, priority: 1, frequency: "daily", autoDismiss: false, displayDurationSeconds: null, showCountdown: false, createdAt: Timestamp.now(), updatedAt: Timestamp.now(), createdBy: "root", updatedBy: "root" }
+      await setDoc(doc(db, "popups/on"), { ...base, isActive: true }); await setDoc(doc(db, "popups/off"), { ...base, isActive: false })
+    })
+    beforeEach(seedPopups)
+    const SAdb = () => as_("root", SA)
+    it("anyone can read an ACTIVE campaign and run the app's bounded active query", async () => {
+      await assertSucceeds(getDoc(doc(anon(), "popups/on")))
+      await assertSucceeds(getDocs(query(collection(anon(), "popups"), where("isActive", "==", true), limit(50))))
+      await assertSucceeds(getDocs(query(collection(as_("alice"), "popups"), where("isActive", "==", true), limit(20))))
+    })
+    it("inactive campaigns, unbounded and over-limit lists are refused for ordinary users", async () => {
+      await assertFails(getDoc(doc(anon(), "popups/off"))); await assertFails(getDoc(doc(as_("alice"), "popups/off")))
+      await assertFails(getDocs(collection(anon(), "popups"))); await assertFails(getDocs(query(collection(anon(), "popups"), where("isActive", "==", true))))
+      await assertFails(getDocs(query(collection(anon(), "popups"), where("isActive", "==", true), limit(51))))
+      await assertFails(getDocs(query(collection(anon(), "popups"), where("isActive", "==", false), limit(10))))
+    })
+    it("only an active Super Admin reads inactive campaigns and lists everything", async () => {
+      await assertSucceeds(getDoc(doc(SAdb(), "popups/off"))); await assertSucceeds(getDocs(collection(SAdb(), "popups")))
+      await assertFails(getDoc(doc(as_("exSA", SA), "popups/off")))
+    })
+    it("writes: Super Admin only (editors, providers, ordinary users, anonymous and ex-admins are refused)", async () => {
+      await assertSucceeds(setDoc(doc(SAdb(), "popups/new1"), ok()))
+      for (const [name, db] of [["anon", anon()], ["alice", as_("alice")], ["editor", as_("ed", ED)], ["ex-admin", as_("exSA", SA)], ["org owner", as_("ownerA")]]) {
+        await assertFails(setDoc(doc(db, "popups/x_" + name.replace(" ", "")), ok({ createdBy: "x", updatedBy: "x" })))
+        await assertFails(updateDoc(doc(db, "popups/on"), { isActive: false })); await assertFails(deleteDoc(doc(db, "popups/on")))
+      }
+      await assertSucceeds(deleteDoc(doc(SAdb(), "popups/new1")))
+    })
+    it("rejects bad shapes: unknown field, unknown screen, empty content, bad URLs, bad duration, countdown in manual mode, end before start, forged author/time", async () => {
+      const bad = [ok({ extra: 1 }), ok({ targetScreens: ["emergency"] }), ok({ targetScreens: [], allScreens: false }), ok({ title: null, description: null, imageUrl: null }),
+        ok({ externalUrl: "javascript:alert(1)" }), ok({ externalUrl: "https://u:p@x.com" }), ok({ imageUrl: "http://x.com/a.png" }), ok({ displayDurationSeconds: 0 }), ok({ displayDurationSeconds: 301 }), ok({ displayDurationSeconds: 5.5 }),
+        ok({ autoDismiss: false, displayDurationSeconds: 5 }), ok({ autoDismiss: false, displayDurationSeconds: null, showCountdown: true }), ok({ priority: 101 }), ok({ priority: -1 }), ok({ frequency: "hourly" }),
+        ok({ title: "x".repeat(81) }), ok({ description: "x".repeat(601) }), ok({ buttonText: "x".repeat(25) }), ok({ name: "" }),
+        ok({ startAt: Timestamp.fromMillis(2000), endAt: Timestamp.fromMillis(1000) }), ok({ createdBy: "someone-else" }), ok({ updatedBy: "someone-else" }), ok({ updatedAt: Timestamp.fromMillis(5) })]
+      for (let i = 0; i < bad.length; i++) await assertFails(setDoc(doc(SAdb(), `popups/bad${i}`), bad[i]))
+    })
+    it("accepts all six content combinations, manual mode, all-screens and a valid schedule", async () => {
+      const combos = [{ title: "H", description: null }, { title: null, description: "T" }, { title: null, description: null, imageUrl: "https://x.com/a.png" }, { title: "H", description: "T" },
+        { title: "H", description: "T", imageUrl: "https://x.com/a.png", externalUrl: "https://x.com/go", buttonText: "Go" }, { title: "H", description: null, imageUrl: "https://x.com/a.png" }]
+      for (let i = 0; i < combos.length; i++) await assertSucceeds(setDoc(doc(SAdb(), `popups/c${i}`), ok(combos[i])))
+      await assertSucceeds(setDoc(doc(SAdb(), "popups/manual"), ok({ autoDismiss: false, displayDurationSeconds: null, showCountdown: false })))
+      await assertSucceeds(setDoc(doc(SAdb(), "popups/all"), ok({ allScreens: true, targetScreens: [] })))
+      await assertSucceeds(setDoc(doc(SAdb(), "popups/sched"), ok({ startAt: Timestamp.fromMillis(1000), endAt: Timestamp.fromMillis(2000) })))
+    })
+    it("update keeps createdAt/createdBy immutable and re-validates", async () => {
+      await assertSucceeds(setDoc(doc(SAdb(), "popups/u1"), ok()))
+      await assertFails(updateDoc(doc(SAdb(), "popups/u1"), { createdBy: "other" })); await assertFails(updateDoc(doc(SAdb(), "popups/u1"), { priority: 500, updatedAt: serverTimestamp(), updatedBy: "root" }))
+      await assertSucceeds(updateDoc(doc(SAdb(), "popups/u1"), { priority: 50, updatedAt: serverTimestamp(), updatedBy: "root" }))
+    })
+    it("default-deny is preserved: similarly named collections stay closed", async () => {
+      await assertFails(getDoc(doc(anon(), "popup/x"))); await assertFails(setDoc(doc(SAdb(), "popup-configs/x"), { a: 1 }))
     })
   })
 })

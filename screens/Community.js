@@ -12,6 +12,8 @@ import { FEATURES } from "../utils/features"
 const usePersonsOfInterest = FEATURES.personOfInterest ? useOfflineData : () => ({ data: null })
 import { toDate, cardShadow } from "../utils/content"
 import { useAnnouncements } from "../hooks/useAnnouncements"
+import { usePullRefresh } from "../hooks/usePullRefresh"
+import { refreshContent } from "../utils/appRefresh"
 import { announcementStyle } from "../utils/announcements"
 
 dayjs.extend(relativeTime)
@@ -54,7 +56,7 @@ const Community = () => {
   const { announcements, loading: announcementsLoading, refresh: refreshAnnouncements } = useAnnouncements()
 
   const newsOptions = useMemo(() => ({ maxAgeMinutes: 20 }), [])
-  const { data: news } = useOfflineData("news", newsOptions)
+  const { data: news, refresh: refreshNews } = useOfflineData("news", newsOptions)
   const latestNews = useMemo(
     () => [...(news || [])].filter((n) => n.isActive !== false && n.title)
       .sort((a, b) => (toDate(b.publishedAt) || 0) - (toDate(a.publishedAt) || 0))[0] || null,
@@ -62,7 +64,8 @@ const Community = () => {
   )
 
   const eventsOptions = useMemo(() => ({ maxAgeMinutes: 20 }), [])
-  const { data: events } = useOfflineData("events", eventsOptions)
+  const { data: events, refresh: refreshEvents } = useOfflineData("events", eventsOptions)
+  const pull = usePullRefresh(() => refreshContent(() => refreshAnnouncements({ force: true }), () => refreshNews({ force: true }), () => refreshEvents({ force: true })))
   const nextEvent = useMemo(() => {
     const today = dayjs().startOf("day")
     return (events || [])
@@ -133,7 +136,7 @@ const Community = () => {
 
   return (
     <ScrollView className="flex-1 bg-bg" showsVerticalScrollIndicator={false}
-      refreshControl={<RefreshControl refreshing={announcementsLoading} onRefresh={refreshAnnouncements} colors={["#E8600A"]} tintColor="#E8600A" />}>
+      refreshControl={<RefreshControl {...pull} />}>
       {/* Header */}
       <View className="flex-row justify-between items-center px-[22px] pt-3.5 pb-3">
         <View>

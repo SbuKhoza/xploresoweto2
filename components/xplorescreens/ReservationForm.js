@@ -9,8 +9,10 @@ import DateTimePicker from "@react-native-community/datetimepicker"
 import { callFunction, alertCallableError } from "../../utils/callable"
 import { newRequestId, toYMD } from "../../utils/requestId"
 import { formatPrice, stayEligibility, toPositiveInt, toText } from "../../utils/listingData"
+import { usePopupBlocker } from "../../utils/popupGuards"
 
 const ReservationForm = ({ visible, onClose, accommodation }) => {
+  usePopupBlocker(visible)   // popups wait while this is open
   const [checkInDate, setCheckInDate] = useState(new Date())
   const [checkOutDate, setCheckOutDate] = useState(new Date(Date.now() + 24 * 60 * 60 * 1000))
   const [checkInTimeString, setCheckInTimeString] = useState("14:00")

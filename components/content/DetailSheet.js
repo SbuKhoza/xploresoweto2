@@ -3,6 +3,7 @@ import { Ionicons } from "@expo/vector-icons"
 import { LinearGradient } from "expo-linear-gradient"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import CoverImage from "./CoverImage"
+import { usePopupBlocker } from "../../utils/popupGuards"
 
 const TEAL  = "#1B4D5C"
 const BRAND = "#E8600A"
@@ -14,6 +15,7 @@ const BRAND = "#E8600A"
  *  - actions: [{ icon, label, onPress, primary, wide }]   `wide` actions are drawn full-width under the regular row (used for external links)
  */
 const DetailSheet = ({ visible, onClose, image, fallbackImage, fallbackIcon, pill, pillColor = BRAND, title, meta = [], body, actions = [] }) => {
+  usePopupBlocker(visible)   // popups wait while this is open
   const insets = useSafeAreaInsets()
   const paragraphs = String(body || "").split(/\n+/).map((p) => p.trim()).filter(Boolean)
 

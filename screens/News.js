@@ -8,6 +8,8 @@ import dayjs from "dayjs"
 import relativeTime from "dayjs/plugin/relativeTime"
 import { useScrollTracking, AnimatedFlatList } from "../components/BottomNav"
 import { useOfflineData } from "../hooks/useOfflineData"
+import { usePullRefresh } from "../hooks/usePullRefresh"
+import { refreshContent } from "../utils/appRefresh"
 import OfflineIndicator from "../components/OfflineIndicator"
 import CoverImage from "../components/content/CoverImage"
 import DetailSheet from "../components/content/DetailSheet"
@@ -84,6 +86,7 @@ const News = ({ search = "" }) => {
 
   const options = useMemo(() => ({ maxAgeMinutes: 20, enableBackgroundRefresh: true }), [])
   const { data, loading, isOffline, refresh } = useOfflineData("news", options)
+  const pull = usePullRefresh(() => refreshContent(() => refresh({ force: true })))
 
   const live = useMemo(() => (data || []).filter((a) => a.isActive !== false && a.title), [data])
 
@@ -182,7 +185,7 @@ const News = ({ search = "" }) => {
         renderItem={renderItem}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 8, paddingBottom: 120 }}
-        refreshControl={<RefreshControl refreshing={!!loading} onRefresh={refresh} colors={[BRAND]} tintColor={BRAND} />}
+        refreshControl={<RefreshControl {...pull} colors={[BRAND]} tintColor={BRAND} />}
         ListHeaderComponent={header}
         ListEmptyComponent={
           !featured ? (
