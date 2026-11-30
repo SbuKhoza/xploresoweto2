@@ -339,7 +339,7 @@ export default function SowetoAI() {
           <Ionicons name="chevron-back" size={24} color="#fff" />
         </TouchableOpacity>
         <View style={{ flex: 1, marginHorizontal: 8 }}>
-          <Text numberOfLines={1} style={{ color: "#fff", fontWeight: "800", fontSize: 17 }}>Malloya</Text>
+          <Text numberOfLines={1} style={{ color: "#fff", fontWeight: "800", fontSize: 17 }}>Malloya · OTA TEST 001</Text>
           <Text numberOfLines={1} style={{ color: "#CFE0E5", fontSize: 11.5 }}>{usage ? `The ultimate guide to Soweto · ${usage.remainingToday} of ${usage.dailyLimit} left today` : "The ultimate guide to Soweto"}</Text>
         </View>
         <TouchableOpacity onPress={loadHistory} accessibilityLabel="Conversation history" style={{ padding: 6 }}><Ionicons name="time-outline" size={22} color="#fff" /></TouchableOpacity>
