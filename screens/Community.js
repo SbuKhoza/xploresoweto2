@@ -8,8 +8,9 @@ import relativeTime from "dayjs/plugin/relativeTime"
 import { useOfflineData } from "../hooks/useOfflineData"
 import { FEATURES } from "../utils/features"
 
-// Person-Of-Interest is excluded from the launch: with the flag off this never touches Firestore (chosen once at module load, so hook order is stable)
-const usePersonsOfInterest = FEATURES.personOfInterest ? useOfflineData : () => ({ data: null })
+// Person of Interest is behind a flag: with it off this never touches Firestore (chosen once at module load, so hook order is stable). The count comes from the
+// approved, active public notices only (never the legacy collection, never cached on disk).
+const usePoiCount = FEATURES.personOfInterest ? require("../utils/poi/useCommunityCount").usePoiCount : () => ({ countText: null, refresh: async () => true })
 import { toDate, cardShadow } from "../utils/content"
 import { useAnnouncements } from "../hooks/useAnnouncements"
 import { usePullRefresh } from "../hooks/usePullRefresh"
@@ -65,7 +66,8 @@ const Community = () => {
 
   const eventsOptions = useMemo(() => ({ maxAgeMinutes: 20 }), [])
   const { data: events, refresh: refreshEvents } = useOfflineData("events", eventsOptions)
-  const pull = usePullRefresh(() => refreshContent(() => refreshAnnouncements({ force: true }), () => refreshNews({ force: true }), () => refreshEvents({ force: true })))
+  const poi = usePoiCount()
+  const pull = usePullRefresh(() => refreshContent(() => refreshAnnouncements({ force: true }), () => refreshNews({ force: true }), () => refreshEvents({ force: true }), () => poi.refresh({ force: true })))
   const nextEvent = useMemo(() => {
     const today = dayjs().startOf("day")
     return (events || [])
@@ -74,10 +76,6 @@ const Community = () => {
       .filter(e => e._date && !dayjs(e._date).isBefore(today))
       .sort((a, b) => a._date - b._date)[0] || null
   }, [events])
-
-  const poiOptions = useMemo(() => ({ maxAgeMinutes: 20 }), [])
-  const { data: personsOfInterest } = usePersonsOfInterest("Person-Of-Interest", poiOptions)
-  const activeCasesCount = personsOfInterest ? personsOfInterest.length : null
 
   const cards = [
     {
@@ -115,15 +113,13 @@ const Community = () => {
     },
     {
       key: "poist",
-      label: "Lost & Found",
-      desc: "Report or search missing persons in Soweto",
+      label: "Person of Interest",
+      desc: "Report a missing person and see official safety notices",
       icon: "account-search",
       iconType: "MCI",
       bg: "bg-danger-light",
       color: "#EF4444",
-      preview: activeCasesCount !== null
-        ? `${activeCasesCount} active listing${activeCasesCount !== 1 ? "s" : ""}`
-        : "Tap to view or report a case",
+      preview: poi.countText || "Tap to view or report a case",
       onPress: () => navigation.navigate("PoIst"),
     },
   ].filter((c) => FEATURES.personOfInterest || c.key !== "poist")

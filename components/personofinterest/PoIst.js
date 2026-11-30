@@ -1,597 +1,130 @@
-"use client"
+// Person of Interest (redesigned). The route and the header are supplied by App.js (PoIstWithHeader), so this screen draws NO header of its own.
+//  * Missing People: sanitised, moderator-approved notices from `poi-public` (read-only for the app).
+//  * Wanted People: READ-ONLY official notices from `poi-wanted-notices`, shown only with complete verified provenance. There is NO way to create or edit one here.
+//  * My Reports: the person's own (private) reports.
+// The original implementation (public comments, free-form posting, public contact details) is replaced. See docs/poi/ARCHITECTURE.md.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { View, Text, ScrollView, TouchableOpacity, Image, TextInput, RefreshControl, ActivityIndicator } from "react-native"
+import { Ionicons } from "@expo/vector-icons"
+import { auth } from "../../Firebase/config"
+import { usePullRefresh } from "../../hooks/usePullRefresh"
+import { refreshContent } from "../../utils/appRefresh"
+import { isOnline } from "../../utils/offlineData"
+import { loadNotices, loadMyReports, loadReportDraft } from "../../utils/poi/api"
+import { filterNotices, townshipsOf, ageLabel, dateLabel, safeImageUrls, countLabel } from "../../utils/poi/notices"
+import { PAGE_LIMIT } from "../../utils/poi/constants"
+import { Button, Chip, Card, Banner, COLORS } from "./ui"
+import { SafetyInfo } from "./PoiSafety"
+import PoiForm from "./PoiForm"
+import PoiDetail from "./PoiDetail"
+import MyReports from "./MyReports"
 
-import {
-  StyleSheet, Text, View, ScrollView, TouchableOpacity, TextInput,
-  Image, Alert, StatusBar, Modal, FlatList,
-  Dimensions, ActivityIndicator,
-} from "react-native"
-import { useState, useEffect } from "react"
-import { useNavigation } from "@react-navigation/native"
-import { SafeAreaView } from "react-native-safe-area-context"
-import MaterialIcons from "@expo/vector-icons/MaterialIcons"
-import * as ImagePicker from "expo-image-picker"
-import { auth, db, storage } from "../../Firebase/config"
-import { uriToBlob } from "../../utils/uriToBlob"
-import { ref, uploadBytes, getDownloadURL } from "firebase/storage"
-import { collection, addDoc, updateDoc, deleteDoc, doc, query, orderBy, onSnapshot, arrayUnion } from "firebase/firestore"
-import { onAuthStateChanged } from "firebase/auth"
-import { getDoc } from "firebase/firestore"
-import { useLoading } from "../../components/context/LoadingContext"
+const TABS = [["missing", "Missing People"], ["wanted", "Wanted People"], ["mine", "My Reports"]]
 
-const { width: screenWidth, height: screenHeight } = Dimensions.get("window")
-
-// ── Design tokens ────────────────────────────────────────────────────────────
-const ACCENT    = "#1A1A2E"
-const HIGHLIGHT = "#E94560"
-const BG        = "#F5F7FA"
-const SURFACE   = "#FFFFFF"
-const MISSING   = "#E94560"   // red-pink — urgent
-const WANTED    = "#F59E0B"   // amber — caution
-// ─────────────────────────────────────────────────────────────────────────────
-
-const PersonOfInterest = () => {
-  const navigation = useNavigation()
-  const [activeTab, setActiveTab]           = useState("posts")
-  const [posts, setPosts]                   = useState([])
-  const [selectedPost, setSelectedPost]     = useState(null)
-  const [showComments, setShowComments]     = useState(false)
-  const [currentUser, setCurrentUser]       = useState(null)
-  const [loading, setLoading]               = useState(true)
-  const [editingPost, setEditingPost]       = useState(null)
-  const [showEditModal, setShowEditModal]   = useState(false)
-  const [imageViewerVisible, setImageViewerVisible] = useState(false)
-  const [currentImageIndex, setCurrentImageIndex]   = useState(0)
-  const [viewerImages, setViewerImages]     = useState([])
-  const [uploadingImages, setUploadingImages] = useState(false)
-
-  const [formData, setFormData] = useState({
-    type: "missing", name: "", age: "", height: "",
-    description: "", mentalStatus: "", lastSeenLocation: "", images: [],
-  })
-  const [commentText, setCommentText]   = useState("")
-  const [commentImages, setCommentImages] = useState([])
-
-  const { withLoading } = useLoading()
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        const userDoc = await getDoc(doc(db, "users", user.uid))
-        if (userDoc.exists()) {
-          setCurrentUser({
-            id: user.uid,
-            displayName: userDoc.data().displayName || userDoc.data().name,
-            email: userDoc.data().email,
-            username: userDoc.data().username,
-          })
-        }
-      } else { setCurrentUser(null) }
-      setLoading(false)
-    })
-    return () => unsubscribe()
-  }, [])
-
-  const fetchPosts = async () => {
-    try {
-      const q = query(collection(db, "Person-Of-Interest"), orderBy("postedAt", "desc"))
-      const unsubscribe = onSnapshot(q, async (snap) => {
-        const postPromises = snap.docs.map(async (docSnap) => {
-          const postData = docSnap.data()
-          const userDoc = await getDoc(doc(db, "users", postData.postedBy))
-          const userData = userDoc.exists() ? userDoc.data() : { displayName: "Unknown User" }
-          return { id: docSnap.id, ...postData, postedBy: { id: postData.postedBy, displayName: userData.displayName || userData.name || "Unknown User" } }
-        })
-        setPosts(await Promise.all(postPromises))
-      })
-      return () => unsubscribe()
-    } catch (error) { Alert.alert("Error", "Failed to load posts") }
-  }
-
-  useEffect(() => { if (currentUser) fetchPosts() }, [currentUser])
-
-  const uploadImageToStorage = async (imageUri, folder = "person-of-interest") => {
-    const blob = await uriToBlob(imageUri)
-    const filename = `${Date.now()}_${Math.random().toString(36).substring(7)}.jpg`
-    const storageRef = ref(storage, `${folder}/${filename}`)
-    await uploadBytes(storageRef, blob, { contentType: blob.type || "image/jpeg" })
-    blob.close?.()
-    return await getDownloadURL(storageRef)
-  }
-
-  const handleImagePicker = async (isComment = false) => {
-    try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync()
-      if (!perm.granted) { Alert.alert("Permission Required", "Permission to access camera roll is required!"); return }
-      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ImagePicker.MediaTypeOptions.Images, allowsMultipleSelection: true, selectionLimit: isComment ? 3 : 5, quality: 0.8, allowsEditing: false })
-      if (!result.canceled && result.assets?.length > 0) {
-        setUploadingImages(true)
-        try {
-          const urls = await Promise.all(result.assets.map(a => uploadImageToStorage(a.uri)))
-          isComment ? setCommentImages(p => [...p, ...urls]) : setFormData(p => ({ ...p, images: [...p.images, ...urls] }))
-        } catch { Alert.alert("Upload Error", "Failed to upload images. Please try again.") }
-        finally { setUploadingImages(false) }
-      }
-    } catch (error) { Alert.alert("Error", `Failed to open image picker: ${error.message}`); setUploadingImages(false) }
-  }
-
-  const removeImage = (index, isComment = false) => {
-    isComment ? setCommentImages(p => p.filter((_,i) => i !== index)) : setFormData(p => ({ ...p, images: p.images.filter((_,i) => i !== index) }))
-  }
-
-  const resetForm = () => setFormData({ type:"missing", name:"", age:"", height:"", description:"", mentalStatus:"", lastSeenLocation:"", images:[] })
-
-  const handleSubmitPost = async () => {
-    if (!formData.name || !formData.age || !formData.description || !formData.lastSeenLocation) { Alert.alert("Error","Please fill in all required fields"); return }
-    if (!currentUser) { Alert.alert("Error","You must be logged in to create a post"); return }
-    try {
-      await addDoc(collection(db, "Person-Of-Interest"), { ...formData, postedBy: currentUser.id, postedAt: new Date(), comments: [] })
-      resetForm(); setActiveTab("posts")
-      Alert.alert("Success","Person of Interest post created successfully")
-    } catch { Alert.alert("Error","Failed to create post") }
-  }
-
-  const handleEditPost = (post) => {
-    setEditingPost(post)
-    setFormData({ type:post.type, name:post.name, age:post.age, height:post.height, description:post.description, mentalStatus:post.mentalStatus, lastSeenLocation:post.lastSeenLocation, images:post.images })
-    setShowEditModal(true)
-  }
-
-  const handleUpdatePost = async () => {
-    if (!formData.name || !formData.age || !formData.description || !formData.lastSeenLocation) { Alert.alert("Error","Please fill in all required fields"); return }
-    try {
-      await updateDoc(doc(db, "Person-Of-Interest", editingPost.id), { ...formData, updatedAt: new Date() })
-      setShowEditModal(false); setEditingPost(null); resetForm()
-      Alert.alert("Success","Post updated successfully")
-    } catch { Alert.alert("Error","Failed to update post") }
-  }
-
-  const handleDeletePost = (postId) => {
-    Alert.alert("Delete Post","Are you sure you want to delete this post? This action cannot be undone.",[
-      { text:"Cancel", style:"cancel" },
-      { text:"Delete", style:"destructive", onPress: async () => {
-        try { await deleteDoc(doc(db,"Person-Of-Interest",postId)); Alert.alert("Success","Post deleted successfully") }
-        catch { Alert.alert("Error","Failed to delete post") }
-      }},
-    ])
-  }
-
-  const handleAddComment = async () => {
-    if (!commentText.trim() && commentImages.length === 0) { Alert.alert("Error","Please add a comment or image"); return }
-    if (!currentUser) { Alert.alert("Error","You must be logged in to comment"); return }
-    try {
-      const newComment = { id: Date.now().toString(), text: commentText, images: commentImages, author: { id: currentUser.id, displayName: currentUser.displayName }, createdAt: new Date().toISOString() }
-      await updateDoc(doc(db,"Person-Of-Interest",selectedPost.id), { comments: arrayUnion(newComment) })
-      setPosts(p => p.map(post => post.id === selectedPost.id ? { ...post, comments:[...post.comments,newComment] } : post))
-      setSelectedPost(p => ({ ...p, comments:[...p.comments,newComment] }))
-      setCommentText(""); setCommentImages([])
-      Alert.alert("Success","Comment added successfully")
-    } catch { Alert.alert("Error","Failed to add comment") }
-  }
-
-  const openComments      = (post) => { setSelectedPost(post); setShowComments(true) }
-  const openImageViewer   = (images, startIndex = 0) => { setViewerImages(images); setCurrentImageIndex(startIndex); setImageViewerVisible(true) }
-  const closeImageViewer  = () => { setImageViewerVisible(false); setViewerImages([]); setCurrentImageIndex(0) }
-  const nextImage         = () => setCurrentImageIndex(p => (p+1) % viewerImages.length)
-  const previousImage     = () => setCurrentImageIndex(p => (p-1+viewerImages.length) % viewerImages.length)
-
-  // ── Form ─────────────────────────────────────────────────────────────────
-  // Called as a plain function (renderFormBody(...)) so TextInputs are not remounted on every keystroke.
-  const renderFormBody = ({ onSubmit, submitLabel }) => (
-    <ScrollView style={styles.formScroll} contentContainerStyle={styles.formContent} showsVerticalScrollIndicator={false}>
-      {/* Type selector */}
-      <View style={styles.typeSelector}>
-        {["missing","wanted"].map(t => (
-          <TouchableOpacity key={t} style={[styles.typeBtn, formData.type === t && (t==="missing" ? styles.typeBtnMissing : styles.typeBtnWanted)]}
-            onPress={() => setFormData(p => ({ ...p, type: t }))}>
-            <MaterialIcons name={t==="missing" ? "person-search" : "gavel"} size={18}
-              color={formData.type === t ? "#FFF" : "#888"} />
-            <Text style={[styles.typeBtnText, formData.type === t && styles.typeBtnTextActive]}>
-              {t === "missing" ? "Missing Person" : "Wanted Person"}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      {/* Name */}
-      <View style={styles.fieldGroup}>
-        <Text style={styles.fieldLabel}>Full Name <Text style={styles.required}>*</Text></Text>
-        <TextInput style={styles.input} value={formData.name} onChangeText={t => setFormData(p=>({...p,name:t}))} placeholder="Enter full name" placeholderTextColor="#BBB" />
-      </View>
-
-      {/* Age + Height */}
-      <View style={styles.fieldRow}>
-        <View style={[styles.fieldGroup, { flex:1, marginRight:10 }]}>
-          <Text style={styles.fieldLabel}>Age <Text style={styles.required}>*</Text></Text>
-          <TextInput style={styles.input} value={formData.age} onChangeText={t => setFormData(p=>({...p,age:t}))} placeholder="Age" placeholderTextColor="#BBB" keyboardType="numeric" />
-        </View>
-        <View style={[styles.fieldGroup, { flex:1 }]}>
-          <Text style={styles.fieldLabel}>Height</Text>
-          <TextInput style={styles.input} value={formData.height} onChangeText={t => setFormData(p=>({...p,height:t}))} placeholder={'e.g. 5\'8"'} placeholderTextColor="#BBB" />
-        </View>
-      </View>
-
-      {/* Mental Status */}
-      <View style={styles.fieldGroup}>
-        <Text style={styles.fieldLabel}>Mental Status</Text>
-        <TextInput style={styles.input} value={formData.mentalStatus} onChangeText={t => setFormData(p=>({...p,mentalStatus:t}))} placeholder="Mental health status (if known)" placeholderTextColor="#BBB" />
-      </View>
-
-      {/* Last Seen */}
-      <View style={styles.fieldGroup}>
-        <Text style={styles.fieldLabel}>Last Seen Location <Text style={styles.required}>*</Text></Text>
-        <TextInput style={styles.input} value={formData.lastSeenLocation} onChangeText={t => setFormData(p=>({...p,lastSeenLocation:t}))} placeholder="Where was this person last seen?" placeholderTextColor="#BBB" />
-      </View>
-
-      {/* Description */}
-      <View style={styles.fieldGroup}>
-        <Text style={styles.fieldLabel}>Description <Text style={styles.required}>*</Text></Text>
-        <TextInput style={[styles.input, styles.textArea]} value={formData.description} onChangeText={t => setFormData(p=>({...p,description:t}))} placeholder="Physical description, clothing, distinguishing features…" placeholderTextColor="#BBB" multiline numberOfLines={4} />
-      </View>
-
-      {/* Photos */}
-      <View style={styles.fieldGroup}>
-        <Text style={styles.fieldLabel}>Photos</Text>
-        <TouchableOpacity style={[styles.photoPickerBtn, uploadingImages && { opacity:0.6 }]} onPress={() => handleImagePicker()} disabled={uploadingImages}>
-          {uploadingImages ? <ActivityIndicator size="small" color={HIGHLIGHT} /> : <MaterialIcons name="add-a-photo" size={22} color={HIGHLIGHT} />}
-          <Text style={styles.photoPickerText}>{uploadingImages ? "Uploading…" : "Add Photos"}</Text>
-        </TouchableOpacity>
-        {formData.images.length > 0 && (
-          <ScrollView horizontal style={{ marginTop:10 }} showsHorizontalScrollIndicator={false}>
-            {formData.images.map((img,i) => (
-              <View key={i} style={styles.thumbWrap}>
-                <TouchableOpacity onPress={() => openImageViewer(formData.images,i)}>
-                  <Image source={{ uri:img }} style={styles.thumb} />
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.thumbRemove} onPress={() => removeImage(i)}>
-                  <MaterialIcons name="close" size={12} color="#FFF" />
-                </TouchableOpacity>
-              </View>
-            ))}
-          </ScrollView>
-        )}
-      </View>
-
-      <TouchableOpacity style={styles.submitBtn} onPress={onSubmit} activeOpacity={0.88}>
-        <Text style={styles.submitBtnText}>{submitLabel}</Text>
-      </TouchableOpacity>
-    </ScrollView>
-  )
-
-  // ── Post Card ────────────────────────────────────────────────────────────
-  const PostCard = ({ post }) => (
-    <View style={styles.postCard}>
-      {/* Header */}
-      <View style={styles.postCardHeader}>
-        <View style={[styles.postTypeBadge, { backgroundColor: post.type === "missing" ? MISSING : WANTED }]}>
-          <MaterialIcons name={post.type === "missing" ? "person-search" : "gavel"} size={12} color="#FFF" />
-          <Text style={styles.postTypeBadgeText}>{post.type.toUpperCase()}</Text>
-        </View>
-        <Text style={styles.postedBy}>by {post.postedBy.displayName}</Text>
-        {currentUser?.id === post.postedBy.id && (
-          <View style={styles.postCardActions}>
-            <TouchableOpacity style={styles.postActionBtn} onPress={() => handleEditPost(post)}>
-              <MaterialIcons name="edit" size={16} color={ACCENT} />
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.postActionBtn, { backgroundColor:"#FFF0F3" }]} onPress={() => handleDeletePost(post.id)}>
-              <MaterialIcons name="delete" size={16} color={HIGHLIGHT} />
-            </TouchableOpacity>
-          </View>
-        )}
-      </View>
-
-      {/* Name */}
-      <Text style={styles.personName}>{post.name}</Text>
-
-      {/* Images */}
-      {post.images.length > 0 && (
-        <ScrollView horizontal style={styles.postImagesScroll} showsHorizontalScrollIndicator={false}>
-          {post.images.map((img,i) => (
-            <TouchableOpacity key={i} onPress={() => openImageViewer(post.images,i)} activeOpacity={0.9}>
-              <Image source={{ uri:img }} style={styles.postImg} />
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-      )}
-
-      {/* Details grid */}
-      <View style={styles.detailsGrid}>
-        {[
-          { label:"Age", value:post.age },
-          { label:"Height", value:post.height },
-          { label:"Mental Status", value:post.mentalStatus },
-          { label:"Last Seen", value:post.lastSeenLocation },
-        ].filter(d => d.value).map((d,i) => (
-          <View key={i} style={styles.detailChip}>
-            <Text style={styles.detailChipLabel}>{d.label}</Text>
-            <Text style={styles.detailChipValue}>{d.value}</Text>
-          </View>
-        ))}
-      </View>
-
-      {/* Description */}
-      <Text style={styles.postDescription}>{post.description}</Text>
-
-      {/* Comments button */}
-      <TouchableOpacity style={styles.commentsBtn} onPress={() => openComments(post)}>
-        <MaterialIcons name="comment" size={18} color={ACCENT} />
-        <Text style={styles.commentsBtnText}>{post.comments.length} Comment{post.comments.length !== 1 ? "s" : ""}</Text>
-      </TouchableOpacity>
-    </View>
-  )
-
-  // ── States ───────────────────────────────────────────────────────────────
-  if (loading) return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.stateScreen}>
-        <ActivityIndicator size="large" color={HIGHLIGHT} />
-      </View>
-    </SafeAreaView>
-  )
-
-  if (!currentUser) return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.stateScreen}>
-        <View style={styles.stateIconWrap}><MaterialIcons name="lock-outline" size={36} color={ACCENT} /></View>
-        <Text style={styles.stateText}>Please log in</Text>
-        <Text style={styles.stateSubText}>You must be logged in to use Person of Interest</Text>
-      </View>
-    </SafeAreaView>
-  )
-
-  // ── Render ───────────────────────────────────────────────────────────────
+const NoticeCard = ({ n, onPress }) => {
+  const img = safeImageUrls(n)[0], wanted = n.kind === "wanted"
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="dark-content" />
-
-      {/* Header */}
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.headerTitle}>Person of Interest</Text>
-          <Text style={styles.headerSubtitle}>Missing & wanted persons</Text>
-        </View>
+    <TouchableOpacity accessibilityRole="button" accessibilityLabel={`${n.name}. ${wanted ? `Official notice from ${n.authority}` : `${ageLabel(n)}, last seen ${n.township}`}`} testID={`poi-card-${n.id}`}
+      activeOpacity={0.88} onPress={onPress} style={{ flexDirection: "row", backgroundColor: "#fff", borderRadius: 18, borderWidth: 1, borderColor: COLORS.line, overflow: "hidden" }}>
+      {img ? <Image source={{ uri: img }} accessibilityIgnoresInvertColors style={{ width: 104, height: 124, backgroundColor: COLORS.line }} /> : <View style={{ width: 104, height: 124, backgroundColor: "#EEF2F6", alignItems: "center", justifyContent: "center" }}><Ionicons name="person" size={36} color="#A7B3C2" /></View>}
+      <View style={{ flex: 1, padding: 12 }}>
+        <Text numberOfLines={1} style={{ fontSize: 16, fontWeight: "800", color: COLORS.ink }}>{n.name}</Text>
+        {wanted ? (<>
+          <Text numberOfLines={2} style={{ fontSize: 12, fontWeight: "700", color: "#8A5300", marginTop: 4 }}>Issued by {n.authority}</Text>
+          <Text numberOfLines={1} style={{ fontSize: 12, color: COLORS.muted, marginTop: 2 }}>Source: {n.officialSource}</Text><Text numberOfLines={1} style={{ fontSize: 12, color: COLORS.muted }}>Ref: {n.reference}</Text>
+        </>) : (<>
+          <Text style={{ fontSize: 13, color: COLORS.ink, marginTop: 3 }}>{ageLabel(n)}</Text>
+          <Text numberOfLines={1} style={{ fontSize: 13, color: COLORS.muted, marginTop: 3 }}><Ionicons name="location" size={12} color={COLORS.brand} /> {n.area ? `${n.area}, ` : ""}{n.township}</Text>
+          <Text style={{ fontSize: 12, color: COLORS.muted, marginTop: 2 }}>Last seen {dateLabel(n.lastSeenDate)}</Text>
+        </>)}
       </View>
-
-      {/* Tab bar */}
-      <View style={styles.tabBar}>
-        {[{ key:"posts", icon:"list", label:"Posts" }, { key:"create", icon:"add-circle-outline", label:"Report" }].map(t => (
-          <TouchableOpacity key={t.key} style={[styles.tabBarItem, activeTab === t.key && styles.tabBarItemActive]}
-            onPress={() => setActiveTab(t.key)}>
-            <MaterialIcons name={t.icon} size={18} color={activeTab === t.key ? HIGHLIGHT : "#AAA"} />
-            <Text style={[styles.tabBarLabel, activeTab === t.key && styles.tabBarLabelActive]}>{t.label}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      {activeTab === "posts" ? (
-        <FlatList
-          data={posts}
-          keyExtractor={item => item.id}
-          renderItem={({ item }) => <PostCard post={item} />}
-          contentContainerStyle={styles.postsList}
-          showsVerticalScrollIndicator={false}
-          ListEmptyComponent={() => (
-            <View style={styles.stateScreen}>
-              <View style={styles.stateIconWrap}><MaterialIcons name="person-search" size={36} color={ACCENT} /></View>
-              <Text style={styles.stateText}>No posts yet</Text>
-              <Text style={styles.stateSubText}>Be the first to report a person of interest</Text>
-            </View>
-          )}
-        />
-      ) : (
-        renderFormBody({ onSubmit: handleSubmitPost, submitLabel: "Submit Report" })
-      )}
-
-      {/* Edit Modal */}
-      <Modal visible={showEditModal} animationType="slide" presentationStyle="pageSheet">
-        <SafeAreaView style={styles.sheetContainer}>
-          <View style={styles.sheetHeader}>
-            <TouchableOpacity style={styles.sheetCloseBtn} onPress={() => { setShowEditModal(false); setEditingPost(null); resetForm() }}>
-              <MaterialIcons name="close" size={20} color={ACCENT} />
-            </TouchableOpacity>
-            <Text style={styles.sheetTitle}>Edit Post</Text>
-            <TouchableOpacity style={styles.sheetSaveBtn} onPress={handleUpdatePost}>
-              <Text style={styles.sheetSaveText}>Save</Text>
-            </TouchableOpacity>
-          </View>
-          {renderFormBody({ onSubmit: handleUpdatePost, submitLabel: "Save Changes" })}
-        </SafeAreaView>
-      </Modal>
-
-      {/* Comments Modal */}
-      <Modal visible={showComments} animationType="slide" presentationStyle="pageSheet">
-        <SafeAreaView style={styles.sheetContainer}>
-          <View style={styles.sheetHeader}>
-            <TouchableOpacity style={styles.sheetCloseBtn} onPress={() => setShowComments(false)}>
-              <MaterialIcons name="close" size={20} color={ACCENT} />
-            </TouchableOpacity>
-            <Text style={styles.sheetTitle}>Comments</Text>
-            <View style={{ width:44 }} />
-          </View>
-
-          {selectedPost && (
-            <>
-              <ScrollView style={{ flex:1 }} contentContainerStyle={{ padding:16 }} showsVerticalScrollIndicator={false}>
-                {selectedPost.comments.length === 0 && (
-                  <View style={[styles.stateScreen, { paddingVertical:40 }]}>
-                    <Text style={styles.stateSubText}>No comments yet. Be the first!</Text>
-                  </View>
-                )}
-                {selectedPost.comments.map(comment => (
-                  <View key={comment.id} style={styles.commentCard}>
-                    <View style={styles.commentHeader}>
-                      <View style={styles.commentAvatar}>
-                        <Text style={styles.commentAvatarLetter}>{comment.author.displayName?.[0]?.toUpperCase() || "?"}</Text>
-                      </View>
-                      <View style={{ flex:1 }}>
-                        <Text style={styles.commentAuthor}>{comment.author.displayName}</Text>
-                        <Text style={styles.commentDate}>{new Date(comment.createdAt).toLocaleDateString()}</Text>
-                      </View>
-                    </View>
-                    {comment.text ? <Text style={styles.commentText}>{comment.text}</Text> : null}
-                    {comment.images.length > 0 && (
-                      <ScrollView horizontal style={{ marginTop:8 }} showsHorizontalScrollIndicator={false}>
-                        {comment.images.map((img,i) => (
-                          <TouchableOpacity key={i} onPress={() => openImageViewer(comment.images,i)}>
-                            <Image source={{ uri:img }} style={styles.commentImg} />
-                          </TouchableOpacity>
-                        ))}
-                      </ScrollView>
-                    )}
-                  </View>
-                ))}
-              </ScrollView>
-
-              {/* Add comment */}
-              <View style={styles.addComment}>
-                {commentImages.length > 0 && (
-                  <ScrollView horizontal style={{ marginBottom:8 }} showsHorizontalScrollIndicator={false}>
-                    {commentImages.map((img,i) => (
-                      <View key={i} style={styles.thumbWrap}>
-                        <Image source={{ uri:img }} style={[styles.thumb,{width:44,height:44}]} />
-                        <TouchableOpacity style={styles.thumbRemove} onPress={() => removeImage(i,true)}>
-                          <MaterialIcons name="close" size={10} color="#FFF" />
-                        </TouchableOpacity>
-                      </View>
-                    ))}
-                  </ScrollView>
-                )}
-                <TextInput style={styles.commentInput} value={commentText} onChangeText={setCommentText} placeholder="Add a comment…" placeholderTextColor="#BBB" multiline />
-                <View style={styles.commentActions}>
-                  <TouchableOpacity style={styles.commentPhotoBtn} onPress={() => handleImagePicker(true)}>
-                    <MaterialIcons name="add-a-photo" size={20} color={ACCENT} />
-                  </TouchableOpacity>
-                  <TouchableOpacity style={styles.commentSendBtn} onPress={handleAddComment}>
-                    <Text style={styles.commentSendText}>Send</Text>
-                    <MaterialIcons name="send" size={16} color="#FFF" />
-                  </TouchableOpacity>
-                </View>
-              </View>
-            </>
-          )}
-        </SafeAreaView>
-      </Modal>
-
-      {/* Image Viewer */}
-      <Modal visible={imageViewerVisible} transparent animationType="fade" onRequestClose={closeImageViewer}>
-        <View style={styles.viewerContainer}>
-          <TouchableOpacity style={styles.viewerClose} onPress={closeImageViewer}>
-            <MaterialIcons name="close" size={28} color="#FFF" />
-          </TouchableOpacity>
-          {viewerImages.length > 0 && (
-            <Image source={{ uri:viewerImages[currentImageIndex] }} style={styles.viewerImage} resizeMode="contain" />
-          )}
-          {viewerImages.length > 1 && (
-            <>
-              <TouchableOpacity style={styles.viewerNav} onPress={previousImage}>
-                <MaterialIcons name="chevron-left" size={36} color="#FFF" />
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.viewerNav, styles.viewerNavRight]} onPress={nextImage}>
-                <MaterialIcons name="chevron-right" size={36} color="#FFF" />
-              </TouchableOpacity>
-              <View style={styles.viewerCounter}>
-                <Text style={styles.viewerCounterText}>{currentImageIndex+1} / {viewerImages.length}</Text>
-              </View>
-            </>
-          )}
-        </View>
-      </Modal>
-    </SafeAreaView>
+      <View style={{ justifyContent: "center", paddingRight: 10 }}><Ionicons name="chevron-forward" size={18} color="#C0C4D6" /></View>
+    </TouchableOpacity>
   )
 }
 
-const styles = StyleSheet.create({
-  container: { flex:1, backgroundColor:"transparent" },
+export default function PoIst({ initialTab = "missing" }) {
+  const [tab, setTab] = useState(initialTab)
+  const [state, setState] = useState({ missing: { status: "loading" }, wanted: { status: "idle" }, mine: { status: "idle" } })
+  const [q, setQ] = useState(""), [township, setTownship] = useState(""), [days, setDays] = useState(0)
+  const [formOpen, setFormOpen] = useState(false), [formKey, setFormKey] = useState(0), [editing, setEditing] = useState(null), [detail, setDetail] = useState(null)
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const set = useCallback((k, v) => { if (mounted.current) setState((s) => ({ ...s, [k]: v })) }, [])
 
-  stateScreen: { flex:1, justifyContent:"center", alignItems:"center", padding:40 },
-  stateIconWrap: { width:80, height:80, borderRadius:24, backgroundColor:"#EEF2FF", justifyContent:"center", alignItems:"center", marginBottom:16 },
-  stateText: { fontSize:18, fontWeight:"700", color:ACCENT, marginBottom:6 },
-  stateSubText: { fontSize:14, color:"#999", textAlign:"center" },
+  const load = useCallback(async (kind, { force = false } = {}) => {
+    try {
+      if (kind === "mine") {
+        if (!auth?.currentUser) { set("mine", { status: "signedout" }); return true }
+        set("mine", { status: "loading", items: undefined }); const items = await loadMyReports(); set("mine", { status: "ready", items }); return true
+      }
+      const r = await loadNotices(kind, { force })
+      set(kind, { status: "ready", items: r.items, capped: r.capped, stale: r.stale }); return true
+    } catch {
+      const online = await isOnline().catch(() => false)
+      setState((s) => ({ ...s, [kind]: { ...(s[kind].items ? s[kind] : {}), status: s[kind].items && kind === "mine" ? "ready" : online ? "error" : "offline", items: kind === "mine" ? s[kind].items : undefined } }))
+      return false
+    }
+  }, [set])
 
-  header: { paddingHorizontal:22, paddingTop:14, paddingBottom:6 },
-  headerTitle: { fontSize:26, fontWeight:"800", color:ACCENT, letterSpacing:-0.5 },
-  headerSubtitle: { fontSize:13, color:"#888", fontWeight:"500", marginTop:1 },
+  useEffect(() => { load("missing") }, [load])
+  useEffect(() => { if (state[tab].status === "idle") load(tab) }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps
+  const pull = usePullRefresh(() => refreshContent(() => load(tab, { force: true })))
 
-  tabBar: { flexDirection:"row", backgroundColor:SURFACE, marginHorizontal:20, marginVertical:10, borderRadius:16, padding:4, shadowColor:ACCENT, shadowOffset:{width:0,height:2}, shadowOpacity:0.07, shadowRadius:8, elevation:2 },
-  tabBarItem: { flex:1, flexDirection:"row", alignItems:"center", justifyContent:"center", paddingVertical:10, borderRadius:12, gap:6 },
-  tabBarItemActive: { backgroundColor:"#FFF0F3" },
-  tabBarLabel: { fontSize:13, fontWeight:"600", color:"#AAA" },
-  tabBarLabelActive: { color:HIGHLIGHT, fontWeight:"700" },
+  const cur = state[tab], items = cur.items || []
+  const list = useMemo(() => (tab === "mine" ? [] : filterNotices(items, { q, township, days })), [items, q, township, days, tab])
+  const townships = useMemo(() => townshipsOf(items), [items])
 
-  postsList: { paddingHorizontal:16, paddingTop:4, paddingBottom:120 },
+  const startReport = () => { if (!auth?.currentUser) { setTab("mine"); set("mine", { status: "signedout" }); return } setEditing(null); setFormOpen(true) }
+  const respond = async (r) => { try { const full = await loadReportDraft(r.id); setEditing({ id: r.id, ...full }); setFormOpen(true) } catch { /* the list still shows; try again */ } }
+  const closeForm = (to) => { setFormOpen(false); setEditing(null); setFormKey((k) => k + 1); load("mine"); if (to === "mine") setTab("mine") }
 
-  postCard: { backgroundColor:SURFACE, borderRadius:20, marginBottom:16, padding:16, shadowColor:ACCENT, shadowOffset:{width:0,height:4}, shadowOpacity:0.08, shadowRadius:10, elevation:3 },
-  postCardHeader: { flexDirection:"row", alignItems:"center", marginBottom:10, gap:8 },
-  postTypeBadge: { flexDirection:"row", alignItems:"center", paddingHorizontal:10, paddingVertical:5, borderRadius:20, gap:4 },
-  postTypeBadgeText: { fontSize:10, fontWeight:"800", color:"#FFF", letterSpacing:0.5 },
-  postedBy: { flex:1, fontSize:12, color:"#888" },
-  postCardActions: { flexDirection:"row", gap:6 },
-  postActionBtn: { width:32, height:32, borderRadius:10, backgroundColor:"#EEF2FF", justifyContent:"center", alignItems:"center" },
-  personName: { fontSize:20, fontWeight:"900", color:ACCENT, marginBottom:12, letterSpacing:-0.3 },
-  postImagesScroll: { marginBottom:14 },
-  postImg: { width:130, height:130, borderRadius:14, marginRight:10 },
-  detailsGrid: { flexDirection:"row", flexWrap:"wrap", gap:8, marginBottom:12 },
-  detailChip: { backgroundColor:"#ECEFF4", paddingHorizontal:12, paddingVertical:8, borderRadius:12 },
-  detailChipLabel: { fontSize:10, fontWeight:"700", color:"#AAA", textTransform:"uppercase", letterSpacing:0.5, marginBottom:2 },
-  detailChipValue: { fontSize:13, fontWeight:"600", color:ACCENT },
-  postDescription: { fontSize:14, color:"#555", lineHeight:21, marginBottom:14 },
-  commentsBtn: { flexDirection:"row", alignItems:"center", gap:8, paddingTop:12, borderTopWidth:1, borderTopColor:"#F0F0F0" },
-  commentsBtnText: { fontSize:14, fontWeight:"600", color:ACCENT },
+  const empty = (title, body) => <Card style={{ alignItems: "center", paddingVertical: 28 }}><Ionicons name="shield-checkmark" size={34} color={COLORS.teal} /><Text style={{ fontSize: 15, fontWeight: "800", color: COLORS.ink, marginTop: 8 }}>{title}</Text><Text style={{ fontSize: 13, color: COLORS.muted, textAlign: "center", marginTop: 4, lineHeight: 19 }}>{body}</Text></Card>
+  return (
+    <View style={{ flex: 1, backgroundColor: "#F5F7FA" }}>
+      <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 120, gap: 14 }} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl {...pull} />}>
+        <Card tone="info"><View style={{ flexDirection: "row" }}><Ionicons name="people" size={24} color={COLORS.teal} style={{ marginRight: 10 }} /><View style={{ flex: 1 }}>
+          <Text accessibilityRole="header" style={{ fontSize: 17, fontWeight: "800", color: COLORS.ink }}>Looking out for each other</Text>
+          <Text style={{ fontSize: 13, color: COLORS.ink, lineHeight: 19, marginTop: 3 }}>Every report is checked by a moderator before it is shown. Always tell the police first: this app does not replace SAPS.</Text></View></View></Card>
+        <Button icon="add-circle" label="Report a Missing Person" onPress={startReport} testID="poi-report" />
 
-  // Form
-  formScroll: { flex:1 },
-  formContent: { paddingHorizontal:20, paddingTop:16, paddingBottom:80 },
-  typeSelector: { flexDirection:"row", gap:10, marginBottom:20 },
-  typeBtn: { flex:1, flexDirection:"row", alignItems:"center", justifyContent:"center", gap:8, paddingVertical:14, borderRadius:16, backgroundColor:"#F0F0F0", borderWidth:1.5, borderColor:"transparent" },
-  typeBtnMissing: { backgroundColor:MISSING, borderColor:MISSING },
-  typeBtnWanted: { backgroundColor:WANTED, borderColor:WANTED },
-  typeBtnText: { fontSize:13, fontWeight:"700", color:"#888" },
-  typeBtnTextActive: { color:"#FFF" },
-  fieldGroup: { marginBottom:14 },
-  fieldRow: { flexDirection:"row" },
-  fieldLabel: { fontSize:13, fontWeight:"700", color:ACCENT, marginBottom:6, textTransform:"uppercase", letterSpacing:0.5 },
-  required: { color:HIGHLIGHT },
-  input: { borderWidth:1.5, borderColor:"#E8ECF4", borderRadius:12, paddingHorizontal:14, paddingVertical:12, fontSize:15, color:ACCENT, backgroundColor:SURFACE },
-  textArea: { height:100, textAlignVertical:"top" },
-  photoPickerBtn: { flexDirection:"row", alignItems:"center", justifyContent:"center", gap:8, borderWidth:2, borderColor:HIGHLIGHT, borderStyle:"dashed", borderRadius:14, paddingVertical:18, backgroundColor:"#FFF9FA" },
-  photoPickerText: { fontSize:15, fontWeight:"700", color:HIGHLIGHT },
-  thumbWrap: { position:"relative", marginRight:10 },
-  thumb: { width:72, height:72, borderRadius:12 },
-  thumbRemove: { position:"absolute", top:-5, right:-5, width:20, height:20, borderRadius:10, backgroundColor:HIGHLIGHT, alignItems:"center", justifyContent:"center" },
-  submitBtn: { backgroundColor:ACCENT, borderRadius:16, paddingVertical:16, alignItems:"center", marginTop:6, shadowColor:ACCENT, shadowOffset:{width:0,height:6}, shadowOpacity:0.3, shadowRadius:10, elevation:5 },
-  submitBtnText: { color:"#FFF", fontSize:16, fontWeight:"800" },
+        <View accessibilityRole="tablist" style={{ flexDirection: "row", backgroundColor: "#fff", borderRadius: 16, padding: 4, borderWidth: 1, borderColor: COLORS.line }}>
+          {TABS.map(([k, l]) => <TouchableOpacity key={k} accessibilityRole="tab" accessibilityState={{ selected: tab === k }} testID={`poi-tab-${k}`} onPress={() => setTab(k)} style={{ flex: 1, minHeight: 44, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: tab === k ? COLORS.teal : "transparent" }}><Text style={{ fontSize: 12.5, fontWeight: "800", color: tab === k ? "#fff" : COLORS.ink }}>{l}</Text></TouchableOpacity>)}
+        </View>
 
-  // Sheet
-  sheetContainer: { flex:1, backgroundColor:BG },
-  sheetHeader: { flexDirection:"row", alignItems:"center", justifyContent:"space-between", paddingHorizontal:20, paddingVertical:16, backgroundColor:SURFACE, borderBottomWidth:1, borderBottomColor:"#F0F0F0" },
-  sheetCloseBtn: { width:38, height:38, borderRadius:12, backgroundColor:"#ECEFF4", justifyContent:"center", alignItems:"center" },
-  sheetTitle: { fontSize:17, fontWeight:"800", color:ACCENT },
-  sheetSaveBtn: { backgroundColor:HIGHLIGHT, paddingHorizontal:16, paddingVertical:8, borderRadius:12 },
-  sheetSaveText: { color:"#FFF", fontSize:14, fontWeight:"700" },
+        {tab !== "mine" && cur.status === "ready" ? (<>
+          <View style={{ flexDirection: "row", alignItems: "center", backgroundColor: "#fff", borderRadius: 14, borderWidth: 1, borderColor: COLORS.line, paddingHorizontal: 12 }}>
+            <Ionicons name="search" size={18} color={COLORS.muted} /><TextInput testID="poi-search" accessibilityLabel="Search by name or township" value={q} onChangeText={setQ} placeholder="Search by name or township" placeholderTextColor="#8A97A8" style={{ flex: 1, minHeight: 46, paddingHorizontal: 10, fontSize: 15, color: COLORS.ink }} />
+            {q ? <TouchableOpacity accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setQ("")}><Ionicons name="close-circle" size={18} color={COLORS.muted} /></TouchableOpacity> : null}
+          </View>
+          {tab === "missing" && items.length ? (<View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+            <Chip label="Any time" active={!days} onPress={() => setDays(0)} /><Chip label="Last 7 days" active={days === 7} onPress={() => setDays(days === 7 ? 0 : 7)} /><Chip label="Last 30 days" active={days === 30} onPress={() => setDays(days === 30 ? 0 : 30)} />
+            {townships.slice(0, 12).map((t) => <Chip key={t} label={t} active={township === t} onPress={() => setTownship(township === t ? "" : t)} />)}
+          </View>) : null}
+        </>) : null}
 
-  // Comments
-  commentCard: { backgroundColor:SURFACE, borderRadius:16, padding:14, marginBottom:10, shadowColor:ACCENT, shadowOffset:{width:0,height:2}, shadowOpacity:0.05, shadowRadius:6, elevation:1 },
-  commentHeader: { flexDirection:"row", alignItems:"center", gap:10, marginBottom:8 },
-  commentAvatar: { width:38, height:38, borderRadius:12, backgroundColor:ACCENT, justifyContent:"center", alignItems:"center" },
-  commentAvatarLetter: { fontSize:15, fontWeight:"800", color:"#FFF" },
-  commentAuthor: { fontSize:14, fontWeight:"700", color:ACCENT },
-  commentDate: { fontSize:11, color:"#BBB", marginTop:1 },
-  commentText: { fontSize:14, color:"#555", lineHeight:20 },
-  commentImg: { width:60, height:60, borderRadius:10, marginRight:8 },
-  addComment: { backgroundColor:SURFACE, padding:16, borderTopWidth:1, borderTopColor:"#F0F0F0" },
-  commentInput: { borderWidth:1.5, borderColor:"#E8ECF4", borderRadius:12, paddingHorizontal:14, paddingVertical:10, fontSize:14, color:ACCENT, maxHeight:80, marginBottom:10 },
-  commentActions: { flexDirection:"row", justifyContent:"space-between", alignItems:"center" },
-  commentPhotoBtn: { width:42, height:42, borderRadius:12, backgroundColor:"#ECEFF4", justifyContent:"center", alignItems:"center" },
-  commentSendBtn: { flexDirection:"row", alignItems:"center", gap:6, backgroundColor:ACCENT, borderRadius:12, paddingHorizontal:18, paddingVertical:10 },
-  commentSendText: { color:"#FFF", fontSize:14, fontWeight:"700" },
+        {cur.status === "loading" ? <View accessibilityLabel="Loading" style={{ paddingVertical: 40 }}><ActivityIndicator color={COLORS.brand} /></View> : null}
+        {cur.status === "offline" ? <Banner tone="warn" icon="cloud-offline" title="You're offline">We can't check for current notices without a connection, so none are shown. Pull down to try again. In an emergency call 10111.</Banner> : null}
+        {cur.status === "error" ? <Banner tone="warn" icon="alert-circle" title="Couldn't load">Something went wrong. Pull down to try again.</Banner> : null}
+        {cur.status === "signedout" ? empty("Sign in to see your reports", "Reports are private to your account.") : null}
+        {cur.stale ? <Text style={{ fontSize: 12, color: COLORS.muted }}>Couldn't refresh just now. Showing recently loaded notices.</Text> : null}
 
-  // Viewer
-  viewerContainer: { flex:1, backgroundColor:"rgba(0,0,0,0.92)", justifyContent:"center", alignItems:"center" },
-  viewerClose: { position:"absolute", top:50, right:20, zIndex:10, width:44, height:44, borderRadius:14, backgroundColor:"rgba(255,255,255,0.15)", justifyContent:"center", alignItems:"center" },
-  viewerImage: { width:screenWidth, height:screenHeight*0.8 },
-  viewerNav: { position:"absolute", left:16, top:"50%", width:44, height:44, borderRadius:14, backgroundColor:"rgba(255,255,255,0.15)", justifyContent:"center", alignItems:"center" },
-  viewerNavRight: { left:undefined, right:16 },
-  viewerCounter: { position:"absolute", bottom:50, backgroundColor:"rgba(0,0,0,0.6)", paddingHorizontal:16, paddingVertical:8, borderRadius:20 },
-  viewerCounterText: { color:"#FFF", fontSize:15, fontWeight:"600" },
-})
+        {tab === "missing" && cur.status === "ready" ? (list.length ? (<>
+          <Text accessibilityLiveRegion="polite" style={{ fontSize: 12, color: COLORS.muted }}>{items.length >= PAGE_LIMIT && !q && !township && !days ? `Showing the latest ${PAGE_LIMIT}` : `${list.length} ${list.length === 1 ? "person" : "people"}`}</Text>
+          {list.map((n) => <NoticeCard key={n.id} n={n} onPress={() => setDetail(n)} />)}</>)
+          : items.length ? empty("No matches", "Try a different name or township.") : empty("No active reports", "There are no missing-person notices right now. If someone is missing, tell the police first, then use Report a Missing Person.")) : null}
 
-export default PersonOfInterest
+        {tab === "wanted" && cur.status === "ready" ? (<>
+          <Banner icon="information-circle" title="Official notices only">These notices are issued by the police or another official authority. They do not mean anyone is guilty. Never investigate, pursue or confront anyone: call the police.</Banner>
+          {list.length ? list.map((n) => <NoticeCard key={n.id} n={n} onPress={() => setDetail(n)} />) : items.length ? empty("No matches", "Try a different name.") : empty("No official notices", "No verified official notices are listed right now.")}</>) : null}
+
+        {tab === "mine" && cur.status === "ready" ? (items.length ? <MyReports reports={items} onChanged={() => load("mine")} onRespond={respond} /> : empty("No reports yet", "Reports you submit appear here with their status. Only you can see them.")) : null}
+
+        <SafetyInfo />
+      </ScrollView>
+      <PoiForm key={`${formKey}-${editing ? editing.id : "new"}`} visible={formOpen} onClose={closeForm} editing={editing} onSubmitted={() => load("mine")} />
+      <PoiDetail notice={detail} onClose={() => setDetail(null)} />
+    </View>
+  )
+}
+export const poiCountLabel = countLabel
