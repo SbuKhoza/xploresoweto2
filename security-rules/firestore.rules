@@ -232,6 +232,38 @@ service cloud.firestore {
     match /ai-learning-optout/{id} { allow read, write: if false; }
     match /ai-learning-events/{id} { allow read, write: if false; }
 
+    // BEGIN poi (Person of Interest; docs/poi/ARCHITECTURE.md)
+    // Privacy by SEPARATION: rules cannot redact fields, so private and public data live in DIFFERENT collections.
+    //  * poi-submissions   private report (reporter contact, safeguarding answers, moderation state). The OWNER reads their own (list capped at 20);
+    //                      an active Super Admin reads all. NO client write: every change is a Cloud Function (state machine, idempotent, audited).
+    //  * poi-public        sanitised notice of a PUBLISHED missing-person report. Exists only while published (deleted on withdrawal, resolution,
+    //                      rejection, removal, expiry). Written only by the server, never by a client.
+    //  * poi-wanted-notices READ-ONLY official notices. NO writer exists anywhere in this release (no function, no rule, no CMS form). Readable only
+    //                      while listable == true; the future trusted publisher alone may set that, after verifying provenance.
+    //  * poi-moderation / poi-safety-reports / poi-removal-requests / poi-config: Super Admin read only. poi-limits: no access.
+    // Legacy `Person-Of-Interest` stays denied by the catch-all below and is never touched.
+    match /poi-submissions/{id} {
+      allow get: if signedIn() && (resource.data.ownerUid == request.auth.uid || isActiveSuperAdmin());
+      allow list: if isActiveSuperAdmin() || (signedIn() && resource.data.ownerUid == request.auth.uid && request.query.limit <= 20);
+      allow write: if false;
+    }
+    match /poi-public/{id} {
+      allow get: if resource.data.status == 'published';
+      allow list: if resource.data.status == 'published' && request.query.limit <= 50;
+      allow write: if false;
+    }
+    match /poi-wanted-notices/{id} {
+      allow get: if resource.data.get('listable', false) == true;
+      allow list: if resource.data.get('listable', false) == true && request.query.limit <= 50;
+      allow write: if false;
+    }
+    match /poi-moderation/{id}       { allow read: if isActiveSuperAdmin(); allow write: if false; }
+    match /poi-safety-reports/{id}   { allow read: if isActiveSuperAdmin(); allow write: if false; }
+    match /poi-removal-requests/{id} { allow read: if isActiveSuperAdmin(); allow write: if false; }
+    match /poi-config/{id}           { allow read: if isActiveSuperAdmin(); allow write: if false; }
+    match /poi-limits/{id}           { allow read, write: if false; }
+    // END poi
+
     // everything else is denied (Person-Of-Interest, any legacy or future collection)
     match /{document=**} { allow read, write: if false; }
   }

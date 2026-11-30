@@ -184,8 +184,8 @@ test("production Luna safeguards are untouched, and the security rules changed O
   const fs = require("node:fs"), os = require("node:os")
   const repo = path.join(__dirname, "..", "..")
   const git = (...args) => execFileSync("git", args, { cwd: repo }).toString()
-  // The popup campaign rules live between BEGIN/END markers (reviewed separately: functions/test/popups_rules_static.test.js). Everything OUTSIDE them is compared to the baseline.
-  const strip = (t) => t.replace(/\r\n/g, "\n").replace(/^[ \t]*\/\/ BEGIN popups[\s\S]*?\/\/ END popups[^\n]*\n(?:[ \t]*\n)?/gm, "")
+  // The popup campaign and Person of Interest rules live between BEGIN/END markers (reviewed separately: functions/test/popups_rules_static.test.js and poi_rules_static.test.js). Everything OUTSIDE them is compared to the baseline.
+  const strip = (t) => t.replace(/\r\n/g, "\n").replace(/^[ \t]*\/\/ BEGIN (?:popups|poi)\b[\s\S]*?\/\/ END (?:popups|poi)\b[^\n]*\n(?:[ \t]*\n)?/gm, "")
   let luna, baseFs, baseSt
   try { luna = git("diff", "--name-only", "3f3d470b796007de60c3b5cacd9c127a1cebb6fd", "--", "functions/src/ai/luna").trim(); baseFs = git("show", "3f3d470b796007de60c3b5cacd9c127a1cebb6fd:security-rules/firestore.rules"); baseSt = git("show", "3f3d470b796007de60c3b5cacd9c127a1cebb6fd:security-rules/storage.rules") } catch (e) { throw new Error("Security regression baseline unavailable", { cause: e }) }
   assert.equal(luna, "", "Luna must not change")

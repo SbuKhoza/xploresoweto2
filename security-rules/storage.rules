@@ -84,6 +84,22 @@ service firebase.storage {
       allow create: if resource == null && verified() && request.auth.uid == uid && applicationId.matches(uid + '_.*') && isDocument() && underMB(10);
     }
 
+    // BEGIN poi (Person of Interest photographs; docs/poi/ARCHITECTURE.md)
+    // poi-pending: the reporter's own PRIVATE staging area. Create-only (no overwrite), images only, < 5 MB, a safe file name, verified email.
+    //   Nobody can READ it from a client (no download URL is ever requested by the app). The server validates the real content, strips metadata,
+    //   re-writes the image to poi-review and deletes the original; abandoned uploads are deleted after 24 h.
+    // poi-review: server-written; only an active Super Admin may read (moderation).
+    // poi-published: server-written copies of the photos a moderator approved. Readable by object path (get) only, never listed; withdrawal DELETES
+    //   the object, which ends access immediately (no download-token URL is ever issued for these objects).
+    match /poi-pending/{uid}/{uploadId}/{file} {
+      allow create: if resource == null && verified() && request.auth.uid == uid && isImage() && underMB(5)
+                    && uploadId.matches('^[A-Za-z0-9_-]{8,64}$') && file.matches('^[A-Za-z0-9_-]{6,48}[.](jpg|jpeg|png|webp)$');
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+    match /poi-review/{id}/{file} { allow read: if isActiveSuperAdmin(); }
+    match /poi-published/{id}/{file} { allow get: if true; }
+    // END poi
+
     // everything else (including person-of-interest/*) is denied
     match /{allPaths=**} { allow read, write: if false; }
   }

@@ -21,6 +21,8 @@ const clone = (v) => {
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clone(x)]))
   return v
 }
+const num = (x) => (x instanceof Ts ? x.ms : x)
+const cmp = (a, op, b) => { if (op === "==") return eq(a, b); if (op === "in") return b.some((x) => eq(a, x)); if (a === undefined || a === null) return false; const x = num(a), y = num(b); return op === "<" ? x < y : op === "<=" ? x <= y : op === ">" ? x > y : x >= y }
 const eq = (a, b) => (a instanceof Ts && b instanceof Ts ? a.ms === b.ms : a === b)
 const nowTs = () => new Ts(clock.now().getTime())
 const resolveValue = (v) => (v === SERVER ? nowTs() : v && typeof v === "object" && !(v instanceof Ts) && !Array.isArray(v) ? resolveObject(v) : Array.isArray(v) ? v.map(resolveValue) : v)
@@ -85,11 +87,11 @@ class DocRef {
 class DocSnap { constructor(ref, d) { this.ref = ref; this.id = ref.id; this.exists = d !== undefined; this._d = d } data() { return this._d ? clone(this._d) : undefined } }
 class Query {
   constructor(db, col, filters, lim, order) { this.db = db; this.col = col; this.filters = filters; this.lim = lim; this.order = order }
-  where(f, op, v) { if (op !== "==") throw new Error(`fake supports == only (got ${op})`); return new Query(this.db, this.col, [...this.filters, [f, v]], this.lim, this.order) }
+  where(f, op, v) { if (!["==", "<", "<=", ">", ">=", "in"].includes(op)) throw new Error(`fake does not support ${op}`); return new Query(this.db, this.col, [...this.filters, [f, v, op]], this.lim, this.order) }
   orderBy(f, dir = "asc") { return new Query(this.db, this.col, this.filters, this.lim, [f, dir]) }
   limit(n) { return new Query(this.db, this.col, this.filters, n, this.order) }
   async get() {
-    let paths = this.db._list(this.col).filter((p) => { const d = this.db.store.get(p); return this.filters.every(([f, v]) => eq(d[f], v)) })
+    let paths = this.db._list(this.col).filter((p) => { const d = this.db.store.get(p); return this.filters.every(([f, v, op = "=="]) => cmp(d[f], op, v)) })
     if (this.order) {
       const [f, dir] = this.order, key = (p) => { const v = this.db.store.get(p)[f]; return v instanceof Ts ? v.ms : v }
       paths = paths.sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * (dir === "desc" ? -1 : 1) })
@@ -131,9 +133,21 @@ class FakeAuth {
   async revokeRefreshTokens(uid) { this.revoked.push(uid) }
 }
 class FakeBucket {
-  constructor() { this.name = "xploresoweto.firebasestorage.app"; this.files = new Set(); this.copies = [] }
-  put(path) { this.files.add(path); return this }
-  file(path) { const b = this; return { path, async copy(dest) { if (!b.files.has(path)) throw new Error(`source missing: ${path}`); b.files.add(dest.path); b.copies.push([path, dest.path]) } } }
+  constructor() { this.name = "xploresoweto.firebasestorage.app"; this.files = new Set(); this.copies = []; this.blobs = new Map(); this.meta = new Map(); this.deleted = [] }
+  put(path, buf, meta = {}) { this.files.add(path); if (buf) this.blobs.set(path, Buffer.from(buf)); this.meta.set(path, { size: buf ? buf.length : 0, timeCreated: new Date(clock.now().getTime()).toISOString(), ...meta }); return this }
+  async getFiles({ prefix = "" } = {}) { return [[...this.files].filter((p) => p.startsWith(prefix)).map((p) => this.file(p))] }
+  file(path) {
+    const b = this
+    return {
+      path, name: path,
+      async copy(dest) { if (!b.files.has(path)) throw new Error(`source missing: ${path}`); b.files.add(dest.path); b.copies.push([path, dest.path]); if (b.blobs.has(path)) b.blobs.set(dest.path, b.blobs.get(path)); b.meta.set(dest.path, { ...(b.meta.get(path) || {}) }) },
+      async exists() { return [b.files.has(path)] },
+      async download() { if (!b.files.has(path)) throw new Error(`missing: ${path}`); return [b.blobs.get(path) || Buffer.alloc(0)] },
+      async getMetadata() { if (!b.files.has(path)) throw new Error(`missing: ${path}`); return [{ size: String((b.meta.get(path) || {}).size ?? 0), timeCreated: (b.meta.get(path) || {}).timeCreated }] },
+      async save(buf, opts = {}) { b.put(path, buf, { contentType: opts.contentType }) },
+      async delete() { b.files.delete(path); b.blobs.delete(path); b.deleted.push(path) },
+    }
+  }
 }
 function makeFakeAdmin() {
   const db = new FakeFirestore(), auth = new FakeAuth(), bucket = new FakeBucket()

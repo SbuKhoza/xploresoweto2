@@ -8,7 +8,7 @@ const PUBLIC_READ_COLLECTIONS = Object.freeze([...LISTING_COLLECTIONS, "events",
 // Collections that hold personal, account or operational data. The assistant can NEVER read these: they are not on the allow-list above,
 // and a test asserts the two lists never overlap. (Deny-by-default: a new collection is invisible to the assistant until it is added above.)
 const PRIVATE_COLLECTIONS = Object.freeze(["users", "super-admin", "platform-editors", "audit-log", "provider-applications", "organisations", "organisation-members",
-  "organisation-invitations", "listing-submissions", "bookings", "service-requests", "reviews", "Person-Of-Interest", "ai-conversations", "ai-usage", "ai-config", "ai-consent", "ai-learning-candidates", "ai-knowledge", "ai-learning-seen", "ai-learning-optout", "ai-learning-events", "xplore-menu"])
+  "organisation-invitations", "listing-submissions", "bookings", "service-requests", "reviews", "Person-Of-Interest", "poi-submissions", "poi-moderation", "poi-public", "poi-wanted-notices", "poi-safety-reports", "poi-removal-requests", "poi-limits", "poi-config", "ai-conversations", "ai-usage", "ai-config", "ai-consent", "ai-learning-candidates", "ai-knowledge", "ai-learning-seen", "ai-learning-optout", "ai-learning-events", "xplore-menu"])
 const BOOKABLE_COLLECTIONS = Object.freeze(["accommodations", "restaurants"])
 const BLOCK_TYPES = Object.freeze(["verified", "knowledge", "general", "suggestion", "unverified"])
 const LEARNING_NOTICE_VERSION = 1 // bump with utils/ai/learning.js when the wording of the learning notice changes

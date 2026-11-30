@@ -33,6 +33,9 @@ const reviews = require("./src/handlers/reviews")
 const listings = require("./src/handlers/listings")
 const ai = require("./src/handlers/ai")
 const learning = require("./src/handlers/learning")
+const poi = require("./src/handlers/poi")
+const { onSchedule } = require("firebase-functions/v2/scheduler")
+const { runSweep } = require("./src/handlers/poiSweep")
 
 module.exports = {
   // required Stage 1 functions
@@ -81,4 +84,16 @@ module.exports = {
   aiAdminKnowledgeHistory: wrap(learning.aiAdminKnowledgeHistory),
   aiAdminLearningStats: wrap(learning.aiAdminLearningStats),
   aiAdminPurgeLearning: wrap(learning.aiAdminPurgeLearning),
+  // Person of Interest (missing-person reports + moderation). NOT DEPLOYED. No function creates or edits a wanted notice. Reports are also gated by the
+  // poi-config/settings switch (OFF when absent), so deploying these does not by itself open submissions.
+  poiSubmitReport: wrap(poi.poiSubmitReport),
+  poiUpdateReport: wrap(poi.poiUpdateReport),
+  poiMyReportAction: wrap(poi.poiMyReportAction),
+  poiSubmitSafetyReport: wrap(poi.poiSubmitSafetyReport),
+  poiRequestRemoval: wrap(poi.poiRequestRemoval),
+  poiAdminReview: wrap(poi.poiAdminReview),
+  poiAdminHandleRemoval: wrap(poi.poiAdminHandleRemoval),
+  poiAdminRemoveWanted: wrap(poi.poiAdminRemoveWanted),
+  poiAdminSetConfig: wrap(poi.poiAdminSetConfig),
+  poiSweep: onSchedule({ region: REGION, schedule: "every 6 hours", timeZone: "Africa/Johannesburg", maxInstances: environment.maxInstances() }, async () => { await runSweep() }),
 }
