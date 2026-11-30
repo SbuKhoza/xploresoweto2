@@ -80,9 +80,9 @@ describe("Person of Interest rules", () => {
   })
   it("storage: pending photos cannot be read or listed by anyone from a client; only the owner may delete; review is Super Admin read; published is get-only", async () => {
     const png = { contentType: "image/png" }
-    await put_(st("alice"), "poi-pending/alice/upload_0001/photo_one.png", png)
-    for (const s of [st("alice"), st("bob"), st(), st("root", SA)]) { await assertFails(getBytes(ref(s, "poi-pending/alice/upload_0001/photo_one.png"))); await assertFails(listAll(ref(s, "poi-pending/alice"))) }
-    await assertFails(deleteObject(ref(st("bob"), "poi-pending/alice/upload_0001/photo_one.png"))); await assertSucceeds(deleteObject(ref(st("alice"), "poi-pending/alice/upload_0001/photo_one.png")))
+    await put_(st("alice"), "poi-pending/alice/upload_0007/photo_one.png", png)
+    for (const s of [st("alice"), st("bob"), st(), st("root", SA)]) { await assertFails(getBytes(ref(s, "poi-pending/alice/upload_0007/photo_one.png"))); await assertFails(listAll(ref(s, "poi-pending/alice"))) }
+    await assertFails(deleteObject(ref(st("bob"), "poi-pending/alice/upload_0007/photo_one.png"))); await assertSucceeds(deleteObject(ref(st("alice"), "poi-pending/alice/upload_0007/photo_one.png")))
     await env.withSecurityRulesDisabled(async (ctx) => { await uploadBytes(ref(ctx.storage(), "poi-review/s_a/p.png"), new Uint8Array(10), png); await uploadBytes(ref(ctx.storage(), "poi-published/s_a/p.png"), new Uint8Array(10), png) })
     await assertSucceeds(getBytes(ref(st("root", SA), "poi-review/s_a/p.png")))
     for (const s of [st("alice"), st("ed", ED), st()]) await assertFails(getBytes(ref(s, "poi-review/s_a/p.png")))
