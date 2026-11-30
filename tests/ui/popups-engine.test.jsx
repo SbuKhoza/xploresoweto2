@@ -19,7 +19,7 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve() 
 describe("contract", () => {
   it("is pinned: the app and the CMS must carry the identical file", () => {
     const text = readFileSync(path.resolve(__dirname, "../../config/popupScreens.js"), "utf8")
-    expect(createHash("sha256").update(text).digest("hex")).toBe("baf6cf6ee5ed0282f7c4476a5eca44790407ca6e5f95f8607cfc5bb51a354f66")
+    expect(createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex")).toBe("baf6cf6ee5ed0282f7c4476a5eca44790407ca6e5f95f8607cfc5bb51a354f66")
   })
   it("has stable unique ids, none for Emergency, and maps routes both ways", () => {
     expect(new Set(POPUP_SCREEN_IDS).size).toBe(POPUP_SCREEN_IDS.length)
