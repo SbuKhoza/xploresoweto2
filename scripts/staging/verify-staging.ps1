@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
   READ-ONLY checks of the deployed staging project.
-  Verifies 51 active functions in africa-south1,
+  Verifies 52 active functions in africa-south1,
   each limited to 3 instances, with no secret bindings
   and no secrets stored in Secret Manager.
 #>
@@ -30,8 +30,8 @@ if ($LASTEXITCODE -ne 0) {
 
 $fns = @((($raw -join "`n") | ConvertFrom-Json) | ForEach-Object { $_ })
 
-if ($fns.Count -ne 51) {
-    $bad += "Expected 51 functions, found $($fns.Count)"
+if ($fns.Count -ne 52) {
+    $bad += "Expected 52 functions, found $($fns.Count)"
 }
 
 foreach ($f in $fns) {
@@ -72,6 +72,12 @@ if ($secrets.Count -gt 0) {
     $bad += "Secret Manager contains $($secrets.Count) secret(s)"
 }
 
+# poiSweep must be a private HTTP function with an authenticated scheduler job (read-only checks, see docs/poi/SCHEDULER.md)
+node scripts/staging/poi-scheduler.js verify --project $Project
+if ($LASTEXITCODE -ne 0) {
+    $bad += 'poiSweep scheduler / IAM verification failed (see above)'
+}
+
 if ($bad.Count -gt 0) {
     Write-Host 'VERIFY FAILED:' -ForegroundColor Red
 
@@ -83,7 +89,7 @@ if ($bad.Count -gt 0) {
 }
 
 Write-Host "Verified: $Project" -ForegroundColor Green
-Write-Host '51 active Cloud Functions'
+Write-Host '52 active Cloud Functions'
 Write-Host 'Maximum 3 instances per function'
 Write-Host 'No secret bindings'
 Write-Host 'No secrets stored'

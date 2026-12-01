@@ -49,18 +49,18 @@ function manifest(env) {
 }
 // The 11 reviewed-learning and erasure callables added after the golden manifest was taken. Everything else must still match it exactly.
 const LEARNING = ["aiEraseMyAiData", "aiSubmitFeedback", "aiSetLearningOptOut", "aiAdminListLearningCandidates", "aiAdminReviewCandidate", "aiAdminSaveKnowledge", "aiAdminUpdateKnowledge", "aiAdminListKnowledge", "aiAdminKnowledgeHistory", "aiAdminLearningStats", "aiAdminPurgeLearning"]
-// The 10 Person of Interest functions (9 callables + the scheduled housekeeping job) added afterwards; they bind no secret and are capped like the rest.
-const POI_FNS = ["poiSubmitReport", "poiUpdateReport", "poiMyReportAction", "poiSubmitSafetyReport", "poiRequestRemoval", "poiAdminReview", "poiAdminHandleRemoval", "poiAdminRemoveWanted", "poiAdminSetConfig", "poiSweep"]
+// The 11 Person of Interest functions (10 callables incl. the bounded public list + the private HTTP housekeeping function) added afterwards; they bind no secret and are capped like the rest.
+const POI_FNS = ["poiSubmitReport", "poiUpdateReport", "poiMyReportAction", "poiSubmitSafetyReport", "poiRequestRemoval", "poiAdminReview", "poiAdminHandleRemoval", "poiAdminRemoveWanted", "poiAdminSetConfig", "poiListPublic", "poiSweep"]
 LEARNING.push(...POI_FNS)
 const original = (m) => { const c = JSON.parse(JSON.stringify(m)); for (const n of LEARNING) delete c.endpoints[n]
-  // The only manifest-level difference the scheduled PoI housekeeping job adds: the Cloud Scheduler API requirement (a deployment prerequisite, documented).
-  assert.deepEqual((c.requiredAPIs || []).map((a) => a.api), ["cloudscheduler.googleapis.com"]); c.requiredAPIs = []
+  // poiSweep is a PRIVATE HTTP function (no Firebase-managed scheduled trigger), so the manifest requires no extra API: Cloud Scheduler is only used by the external job.
+  assert.deepEqual(c.requiredAPIs || [], []); c.requiredAPIs = []
   return c }
 const bound = (m) => Object.entries(m.endpoints).filter(([, e]) => (e.secretEnvironmentVariables || []).length).map(([n]) => n)
 test("PRODUCTION REGRESSION: the production manifest is identical to the one generated from the unmodified c419086 code", () => {
   const m = manifest({ GCLOUD_PROJECT: "xploresoweto" })
   assert.deepEqual(original(m), GOLDEN)
-  assert.equal(Object.keys(m.endpoints).length, 51); assert.deepEqual(bound(m), ["aiChat"]) // still ONLY aiChat binds a secret; the 11 new callables bind none
+  assert.equal(Object.keys(m.endpoints).length, 52); assert.deepEqual(bound(m), ["aiChat"]) // still ONLY aiChat binds a secret; the 11 new callables bind none
   assert.deepEqual(Object.keys(m.endpoints).filter((n) => !GOLDEN.endpoints[n]).sort(), [...LEARNING].sort())
   assert.ok(Object.values(m.endpoints).every((e) => e.maxInstances === 10 && e.region[0] === "africa-south1"))
 })
@@ -69,7 +69,7 @@ test("an unknown or missing project keeps today's behaviour (secret bound, 10 in
 })
 test("STAGING: all 30 original functions remain (plus the 11 learning/erasure callables), none binds a secret, none declares one, every function is capped at 3 instances, nothing else differs", () => {
   const m = manifest({ GCLOUD_PROJECT: "xploresoweto-staging" })
-  assert.deepEqual(Object.keys(original(m).endpoints), Object.keys(GOLDEN.endpoints)); assert.equal(Object.keys(m.endpoints).length, 51)
+  assert.deepEqual(Object.keys(original(m).endpoints), Object.keys(GOLDEN.endpoints)); assert.equal(Object.keys(m.endpoints).length, 52)
   assert.deepEqual(bound(m), []); assert.ok(!JSON.stringify(m).includes("OPENAI_API_KEY"))
   assert.ok(Object.values(m.endpoints).every((e) => e.maxInstances === 3 && e.region[0] === "africa-south1"))
   const back = original(m)

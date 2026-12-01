@@ -42,6 +42,8 @@ const ms = (t) => (t && typeof t.toMillis === "function" ? t.toMillis() : typeof
 const uniq = (a) => [...new Set(a)]
 const isMissing = (e) => !!e && (e.code === 404 || /no such object|not found/i.test(String(e.message || "")))
 async function tryDelete(bucket, p) { try { await bucket.file(p).delete(); return true } catch (e) { return isMissing(e) } } // a file that is already gone counts as deleted
+// A file that could not be deleted yet must at least not stay readable through a bearer token (token URLs ignore Storage rules).
+async function dropToken(bucket, p) { try { await bucket.file(p).setMetadata({ metadata: { firebaseStorageDownloadTokens: null } }) } catch { /* retried with the delete */ } }
 async function queueDeletes(id, paths) {
   try {
     const ref = col(POI.moderation).doc(id), FV = fb.FieldValue()
@@ -53,7 +55,7 @@ async function queueDeletes(id, paths) {
 }
 async function purge(id, paths) { // delete now; whatever fails is queued for the sweep (never silently forgotten)
   const bucket = fb.bucket(), left = []
-  for (const p of uniq(paths || [])) if (!(await tryDelete(bucket, p))) left.push(p)
+  for (const p of uniq(paths || [])) if (!(await tryDelete(bucket, p))) { left.push(p); await dropToken(bucket, p) }
   if (left.length) await queueDeletes(id, left)
   return left.length === 0
 }
@@ -358,15 +360,17 @@ async function approve(admin, id, d, { revision }) {
   const existing = await pubRef.get()
   if (!existing.exists) { const live = await col(POI.pub).where("status", "==", S.published).limit(LIMITS.MAX_PUBLIC_NOTICES).get(); if (live.size >= LIMITS.MAX_PUBLIC_NOTICES) throw failed("public-capacity-reached") }
   const publicShell = buildPublic(source, { overrides, showPoliceReference: show, imageUrls: [], imagePaths: [], expiresAtMs: expMs, nowMs: now, Timestamp: Ts, serverTs: FV.serverTimestamp() }) // throws on any flagged public text BEFORE files move
-  // Publication copies go to a path nobody can know yet (random operation folder, written to no client-readable document before the commit) and carry
-  // their expiry in object metadata, which Storage rules enforce. If anything below fails, the copies are deleted (or queued for deletion).
+  // Publication copies go to a random operation folder that no client-readable document names before the commit, and Storage rules additionally require the
+  // path to be listed in the CURRENT published, unexpired public document. If anything below fails, the copies are deleted (or queued for deletion).
   const opId = opToken(), dests = []
   try {
     for (const p of paths) {
       const dest = `${PATHS.published}/${id}/${opId}/${p.split("/").pop()}`
       dests.push(dest)
       await bucket.file(p).copy(bucket.file(dest))
-      await bucket.file(dest).setMetadata({ metadata: { expiresAtMs: String(expMs) } })
+      // No persistent download token may ever exist on a public photograph (a token URL works regardless of Storage rules). Storage rules authorise reads
+      // against the CURRENT public document, so the copy needs no expiry stamp.
+      await bucket.file(dest).setMetadata({ cacheControl: "public, max-age=300", metadata: { firebaseStorageDownloadTokens: null } })
     }
     const urls = dests.map((p) => publicUrl(bucket, p))
     const r = await fb.db().runTransaction(async (tx) => {
@@ -502,4 +506,35 @@ async function poiAdminSetConfig(request) {
   return { submissionsEnabled: d.submissionsEnabled }
 }
 
-module.exports = { poiSubmitReport, poiUpdateReport, poiMyReportAction, poiSubmitSafetyReport, poiRequestRemoval, poiAdminReview, poiAdminHandleRemoval, poiAdminRemoveWanted, poiAdminSetConfig, submissionId, removePublic, expireNotice, purge, tryDelete, isMissing, ms, settings }
+// =============================================================== PUBLIC: bounded, server-filtered listing (direct client list access is denied by rules)
+// A Firestore list rule cannot compare a stored expiry with the request time, so listing is served here: the server filters out anything unpublished or past
+// its expiry at request time, sorts newest first and pages with a cursor. At most MAX rows are read per refresh (the collections are capped far below it) and
+// results are shared by every caller on an instance for a short time, so reads stay low and bounded however many people open the screen.
+const LIST_CACHE_MS = 30000, LIST_READ_CAP = 100
+const listCache = new Map()
+const plain = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : Array.isArray(v) ? v.map(plain) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)])) : v)
+async function poiListPublic(request) {
+  const d = V.object(request.data || {})
+  V.onlyKeys(d, ["kind", "limit", "after"])
+  const kind = d.kind === "wanted" ? "wanted" : d.kind === undefined || d.kind === "missing" ? "missing" : (() => { throw V.bad("kind") })()
+  const limit = d.limit === undefined ? 50 : V.intRange(d.limit, "limit", 1, 50)
+  let after = null
+  if (d.after !== undefined && d.after !== null) { const a = V.object(d.after, "after"); V.onlyKeys(a, ["p", "id"], "after"); after = { p: V.intRange(a.p, "after.p", 0, 4102444800000), id: V.docId(a.id, "after.id") } }
+  const now = clock.now().getTime(), key = kind
+  let hit = listCache.get(key)
+  if (!hit || now - hit.at > LIST_CACHE_MS) {
+    const q = kind === "wanted" ? col(POI.wanted).where("listable", "==", true) : col(POI.pub).where("status", "==", "published")
+    const snap = await q.limit(LIST_READ_CAP).get()
+    hit = { at: now, rows: snap.docs.map((x) => ({ id: x.id, ...plain(x.data()) })) }
+    listCache.set(key, hit)
+  }
+  // expiry is evaluated against the CURRENT time on every call, also for cached rows; a missing or unusable expiry means "not listed"
+  const live = hit.rows.filter((r) => typeof r.expiresAt === "number" && r.expiresAt > now).sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0) || (a.id < b.id ? -1 : 1))
+  const start = after ? live.findIndex((r) => (r.publishedAt || 0) < after.p || ((r.publishedAt || 0) === after.p && r.id > after.id)) : 0
+  const page = start < 0 ? [] : live.slice(start, start + limit), more = start >= 0 && start + limit < live.length
+  const last = page[page.length - 1]
+  return { items: page, total: live.length, nextCursor: more && last ? { p: last.publishedAt || 0, id: last.id } : null }
+}
+const _resetListCache = () => listCache.clear()
+
+module.exports = { poiListPublic, _resetListCache, poiSubmitReport, poiUpdateReport, poiMyReportAction, poiSubmitSafetyReport, poiRequestRemoval, poiAdminReview, poiAdminHandleRemoval, poiAdminRemoveWanted, poiAdminSetConfig, submissionId, removePublic, expireNotice, purge, tryDelete, isMissing, ms, settings }

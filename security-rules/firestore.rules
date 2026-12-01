@@ -249,12 +249,14 @@ service cloud.firestore {
     }
     match /poi-public/{id} {
       allow get: if resource.data.status == 'published' && resource.data.expiresAt > request.time; // an expired notice is unreadable even before the sweep removes it
-      allow list: if resource.data.status == 'published' && request.query.limit <= 50; // a list rule cannot compare a stored time with request.time: clients filter, the sweep deletes (see docs)
+      // NO direct listing for the public: a list rule cannot compare a stored expiry with request.time, so the app lists through the poiListPublic function, which filters
+      // on the server at request time. Active Super Admins (CMS) may list.
+      allow list: if isActiveSuperAdmin() && request.query.limit <= 50;
       allow write: if false;
     }
     match /poi-wanted-notices/{id} {
-      allow get: if resource.data.get('listable', false) == true;
-      allow list: if resource.data.get('listable', false) == true && request.query.limit <= 50;
+      allow get: if resource.data.get('listable', false) == true && resource.data.get('expiresAt', request.time) > request.time;
+      allow list: if isActiveSuperAdmin() && request.query.limit <= 50; // public listing: poiListPublic (same reason as above)
       allow write: if false;
     }
     match /poi-moderation/{id}       { allow read: if isActiveSuperAdmin(); allow write: if false; }

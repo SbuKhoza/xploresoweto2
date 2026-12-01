@@ -7,7 +7,7 @@
     `firebase use`, or any project left in your shell: every firebase command carries --project explicitly.
   * Refuses unless you are on a staging/* branch with a clean working tree (scripts/staging/guard.js).
   * Clears ambient project variables, then pins GCLOUD_PROJECT to the staging project for THIS process only.
-  * For functions it first generates the manifest OFFLINE and checks: 41 functions, no secret bound, max 3 instances.
+  * For functions it first generates the manifest OFFLINE and checks: 52 functions, no secret bound, max 3 instances.
   * Asks you to type the project id before deploying. Never uses --force. No secret is read or set.
 .EXAMPLE
   .\scripts\staging\deploy-staging.ps1 -What rules -DryRun
@@ -47,6 +47,11 @@ if ($What -ne 'rules') {
   Push-Location (Join-Path $Repo 'functions')
   try { node scripts/check-manifest.js; $rc = $LASTEXITCODE } finally { Pop-Location }
   if ($rc -ne 0) { Stop-Blocked 'the offline function manifest check failed' }
+}
+
+# 3b. First deploy after poiSweep became a private HTTP function: Firebase cannot change a function's trigger type in place.
+if ($What -ne 'rules') {
+  Write-Host 'NOTE: if the deployed poiSweep is still the old Firebase-managed scheduled function, deploy fails with "changing from a scheduled function to an HTTPS function is not allowed". Follow docs/poi/SCHEDULER.md (migration) once, using scripts/staging/poi-scheduler.ps1.' -ForegroundColor Yellow
 }
 
 # 4. What will be deployed

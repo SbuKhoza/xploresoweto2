@@ -34,8 +34,8 @@ const listings = require("./src/handlers/listings")
 const ai = require("./src/handlers/ai")
 const learning = require("./src/handlers/learning")
 const poi = require("./src/handlers/poi")
-const { onSchedule } = require("firebase-functions/v2/scheduler")
-const { runSweep } = require("./src/handlers/poiSweep")
+const { onRequest } = require("firebase-functions/v2/https")
+const { poiSweepHandler } = require("./src/handlers/poiSweep")
 
 module.exports = {
   // required Stage 1 functions
@@ -95,5 +95,8 @@ module.exports = {
   poiAdminHandleRemoval: wrap(poi.poiAdminHandleRemoval),
   poiAdminRemoveWanted: wrap(poi.poiAdminRemoveWanted),
   poiAdminSetConfig: wrap(poi.poiAdminSetConfig),
-  poiSweep: onSchedule({ region: REGION, schedule: "every 6 hours", timeZone: "Africa/Johannesburg", maxInstances: environment.maxInstances() }, async () => { await runSweep() }),
+  // Private HTTP function, NOT a Firebase-managed scheduled function: Cloud Scheduler is not available in africa-south1, so the job lives in another region and
+  // calls this over OIDC (scripts/staging/poi-scheduler.js manages it). invoker "private" = no public invoker binding is ever created by a deploy.
+  poiListPublic: wrap(poi.poiListPublic),
+  poiSweep: onRequest({ region: REGION, invoker: "private", timeoutSeconds: 300, memory: "256MiB", concurrency: 1, maxInstances: environment.maxInstances() }, poiSweepHandler),
 }

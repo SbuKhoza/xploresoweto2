@@ -12,9 +12,12 @@ const mem = { missing: null, wanted: null }
 export const resetPoiMemory = () => { mem.missing = null; mem.wanted = null }
 export const clearPoiMemory = resetPoiMemory
 
-const q = (kind) => kind === "wanted"
-  ? query(collection(db, C.wanted), where("listable", "==", true), orderBy("publishedAt", "desc"), limit(PAGE_LIMIT))
-  : query(collection(db, C.pub), where("status", "==", "published"), orderBy("publishedAt", "desc"), limit(PAGE_LIMIT))
+// Public notices are NOT read straight from Firestore: the rules deny direct listing (a list rule cannot enforce expiry). The poiListPublic function returns only
+// published, unexpired notices, newest first, at most PAGE_LIMIT per call (bounded reads, shared server-side cache). Expiry is still re-checked on the device.
+async function fetchNotices(kind) {
+  const r = await callFunction("poiListPublic", { kind: kind === "wanted" ? "wanted" : "missing", limit: PAGE_LIMIT })
+  return { raw: Array.isArray(r?.items) ? r.items : [], capped: !!r?.nextCursor }
+}
 
 /**
  * Public notices of one kind. Returns { items, capped, stale, fromMemory }. `force` skips the in-memory copy.
@@ -25,10 +28,9 @@ export async function loadNotices(kind, { force = false, now = Date.now() } = {}
   const m = mem[kind]
   if (!force && m && now - m.at < FRESH_MS) return { items: displayable(m.items, kind, now), capped: m.capped, stale: false, fromMemory: true }
   try {
-    const snap = await getDocs(q(kind))
-    const raw = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-    mem[kind] = { at: now, items: raw, capped: raw.length >= PAGE_LIMIT }
-    return { items: displayable(raw, kind, now), capped: raw.length >= PAGE_LIMIT, stale: false, fromMemory: false }
+    const { raw, capped } = await fetchNotices(kind)
+    mem[kind] = { at: now, items: raw, capped }
+    return { items: displayable(raw, kind, now), capped, stale: false, fromMemory: false }
   } catch (e) {
     if (m && !isStale(m.at, now)) return { items: displayable(m.items, kind, now), capped: m.capped, stale: true, fromMemory: true }
     mem[kind] = null

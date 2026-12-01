@@ -96,10 +96,18 @@ service firebase.storage {
                     && uploadId.matches('^[A-Za-z0-9_-]{8,64}$') && file.matches('^[A-Za-z0-9_-]{6,48}[.](jpg|jpeg|png|webp)$');
       allow delete: if signedIn() && request.auth.uid == uid;
     }
-    //   Each approval copies into its own random operation folder ({id}/{op}/{file}) and stamps the object with `expiresAtMs`; the rule below refuses
-    //   the read once that time has passed (or if the stamp is missing), so photo access ends at expiry even if the scheduled cleanup has not run yet.
+    //   poi-published is authorised by a CROSS-SERVICE lookup of the public document (one Firestore read per request): the object may be read only while
+    //   poi-public/{id} exists, is published, is not past its expiry, AND lists this exact object path in its current imagePaths. A path that was never
+    //   approved, was superseded by a newer revision, or belongs to a withdrawn / resolved / removed / expired notice is therefore denied immediately, whether
+    //   or not the file has been deleted yet. If the lookup cannot be evaluated the read is denied (fail closed).
+    //   Requires the Cloud Storage service agent to hold roles/firebaserules.firestoreServiceAgent (docs/poi/PHOTO_ACCESS_AND_LISTING.md).
+    function poiPublishedDoc(id) { return firestore.get(/databases/(default)/documents/poi-public/$(id)).data; }
     match /poi-review/{id}/{op}/{file} { allow read: if isActiveSuperAdmin(); }
-    match /poi-published/{id}/{op}/{file} { allow get: if 'expiresAtMs' in resource.metadata && int(resource.metadata.expiresAtMs) > request.time.toMillis(); }
+    match /poi-published/{id}/{op}/{file} {
+      allow get: if poiPublishedDoc(id).status == 'published'
+                 && poiPublishedDoc(id).expiresAt > request.time
+                 && ('poi-published/' + id + '/' + op + '/' + file) in poiPublishedDoc(id).imagePaths;
+    }
     // END poi
 
     // everything else (including person-of-interest/*) is denied

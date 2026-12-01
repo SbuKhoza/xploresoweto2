@@ -12,12 +12,14 @@
 - EXIF **orientation** is lost because images are validated/stripped but not re-encoded (flag shown to moderators); the picker's re-encode normally bakes it in: confirm on devices.
 - Images: no content moderation/face blurring/malware scanning beyond format validation; animated WebP and GIF are refused.
 - Published photos are public by path: copies already downloaded or cached cannot be revoked; deletion stops new access immediately (CDN/edge caches may linger briefly).
-- Public list is capped at 50 per query and 100 notices overall (no pagination UI); if capped the count is shown as "50+".
+- Public list: pages of ≤50, server read cap 100 per refresh; if capped the count is shown as "50+".
 - Search is client-side over the loaded 50 notices (name, other name, township, area).
 - Counts in the CMS use server count queries; lists show the newest 50 per queue.
 - A reporter cannot see their own review photos (only count); editing a published notice keeps/removes existing photos by tile.
-- Expiry is enforced server-side for `get` of a notice and for every photograph (Storage rules read the `expiresAtMs` object stamp). A Firestore LIST rule cannot compare a stored time with `request.time`, so an expired notice can still appear in a list query for up to 6 h until the sweep deletes it; clients hide it immediately.
-- Public notices are in-memory cached up to 5 min; the sweep runs every 6 h, so an expired notice can remain in the public collection for up to 6 h but the app hides anything past `expiresAt` immediately.
+- Expiry is enforced by rules for `get` of a notice and every photograph (Firestore lookup), and by `poiListPublic` at request time for lists. Direct client lists are denied. List staleness after withdrawal is up to 30 s per instance.
+- The cleanup sweep (every 6 h via an external Scheduler job in europe-west1) only removes data; access control does not depend on it.
+- Storage rules need the Storage service agent role and both emulators to test; neither was verified here. A client can mint a download token on a currently published photo (removed on delete and by the sweep). Downloaded/cached copies (up to 5 min CDN cache) cannot be recalled.
+- Deleting the legacy scheduled `poiSweep` pauses cleanup until the HTTP version is deployed and the scheduler `apply` is run (SCHEDULER.md).
 - No push notifications to reporters (status is visible in My Reports on refresh).
 - Environment isolation relies on the existing per-project deployment; PoI collection names are identical in staging and production.
 - Existing unrelated findings are unchanged and not addressed (Home/Malloya refresh deferred).

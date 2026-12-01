@@ -12,8 +12,8 @@ Status: implemented on branch `feature/person-of-interest`, **disabled by defaul
 | Collection | Visibility | Written by | Content |
 |---|---|---|---|
 | `poi-submissions/{s_<hash>}` | owner (get, list ≤20) + active Super Admin | functions | private report: public draft + reporter contact + safeguarding + state |
-| `poi-public/{id}` (id = submission id) | anyone (published only, list ≤50) | functions | sanitised notice; exists only while published |
-| `poi-wanted-notices/{id}` | anyone while `listable == true` (list ≤50) | **nobody** (future trusted integration) | official notice with authority, source, reference, verification |
+| `poi-public/{id}` (id = submission id) | anyone via `get` while published and unexpired; list = Super Admin only (public list via `poiListPublic`) | functions | sanitised notice; exists only while published |
+| `poi-wanted-notices/{id}` | anyone via `get` while `listable == true` and unexpired; list = Super Admin only | **nobody** (future trusted integration) | official notice with authority, source, reference, verification |
 | `poi-moderation/{id}` | Super Admin read | functions | reserved for moderator records |
 | `poi-safety-reports/{r_…}` | Super Admin read | functions | private tips/sightings (never shown to the poster) |
 | `poi-removal-requests/{q_…}` | Super Admin read | functions | "remove this" requests; `urgent` for the depicted person / safety / privacy |

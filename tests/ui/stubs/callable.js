@@ -1,3 +1,6 @@
 // Records every backend call so tests can prove NO request was made for an invalid reservation.
-export const callFunction = async (name, data) => { globalThis.__CALLS.push([name, data]); if (globalThis.__CALL_FAIL) globalThis.__CALL_FAIL(name, data); return { ok: true, status: "pending_review", id: "s_new", duplicate: false } }
+// poiListPublic is served from the same simulated collections the screens used to read directly (server-side expiry filtering is covered by the functions tests).
+const plain = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : v)
+const listPublic = (data) => { globalThis.__READS = (globalThis.__READS || 0) + 1; if (globalThis.__FS_FAIL) throw new Error("network"); const col = data.kind === "wanted" ? "poi-wanted-notices" : "poi-public"; const items = (globalThis.__FS?.[col] || []).map((d) => Object.fromEntries(Object.entries(d).map(([k, v]) => [k, plain(v)]))); return { items: items.slice(0, data.limit || 50), total: items.length, nextCursor: items.length > (data.limit || 50) ? { p: 0, id: "x" } : null } }
+export const callFunction = async (name, data) => { globalThis.__CALLS.push([name, data]); if (name === "poiListPublic") return listPublic(data); if (globalThis.__CALL_FAIL) globalThis.__CALL_FAIL(name, data); return { ok: true, status: "pending_review", id: "s_new", duplicate: false } }
 export const alertCallableError = (e) => { globalThis.__CALLS.push(["alertCallableError", String(e?.message)]) }

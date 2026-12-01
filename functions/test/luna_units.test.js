@@ -451,7 +451,8 @@ test("UNRESOLVED grace: measured from the server-committed calledAt; 90 s is the
   await makeCalled(91); const g = await breaker.admit({ owner: "a", cfg: ucfg() }); assert.deepEqual([g.allowed, g.reason], [false, "open"]); assert.equal(unresolvedNow().length, 3) // only the stale one was resolved
 })
 test("UNRESOLVED grace: it exceeds the whole life of the invocation, not just the HTTP timeout (pinned to functions/index.js)", () => {
-  const src = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8")
+  // the private HTTP housekeeping function poiSweep (its own 300 s budget) does not call Luna and is not part of this invocation window
+  const src = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8").split("\n").filter((l) => !/^\s*poiSweep: onRequest\(/.test(l)).join("\n")
   const m = [...src.matchAll(/timeoutSeconds\s*:\s*(\d+)/g)].map((x) => Number(x[1])); const fnTimeout = m.length ? Math.max(...m) : 60 // 2nd-gen callable default is 60 s
   assert.ok(fnTimeout <= K.FUNCTION_TIMEOUT_SECONDS, `index.js sets timeoutSeconds ${fnTimeout}: raise FUNCTION_TIMEOUT_SECONDS (and the grace) first`)
   assert.ok(K.UNRESOLVED.graceMs >= (K.FUNCTION_TIMEOUT_SECONDS + 30) * 1000); assert.ok(K.UNRESOLVED.graceMs > K.CEILINGS.timeoutMs * 10)

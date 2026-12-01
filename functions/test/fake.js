@@ -144,7 +144,7 @@ class FakeBucket {
     this._maybeFail("list", prefix)
     const all = [...this.files].filter((p) => p.startsWith(prefix) && (!pageToken || p > pageToken)).sort() // the token is the last name returned, as in GCS
     const slice = maxResults ? all.slice(0, maxResults) : all, more = maxResults && maxResults < all.length
-    const files = slice.map((p) => { const f = this.file(p); f.metadata = { timeCreated: (this.meta.get(p) || {}).timeCreated, size: String((this.meta.get(p) || {}).size ?? 0) }; return f })
+    const files = slice.map((p) => { const f = this.file(p); f.metadata = { timeCreated: (this.meta.get(p) || {}).timeCreated, size: String((this.meta.get(p) || {}).size ?? 0), metadata: (this.meta.get(p) || {}).custom || {} }; return f })
     return autoPaginate === false ? [files, more ? { pageToken: slice[slice.length - 1] } : null, {}] : [files]
   }
   file(path) {
@@ -152,7 +152,7 @@ class FakeBucket {
     return {
       path, name: path,
       async copy(dest) { await b._op("copy", dest.path); if (!b.files.has(path)) throw Object.assign(new Error(`source missing: ${path}`), { code: 404 }); b.files.add(dest.path); b.copies.push([path, dest.path]); if (b.blobs.has(path)) b.blobs.set(dest.path, b.blobs.get(path)); b.meta.set(dest.path, { ...(b.meta.get(path) || {}), timeCreated: new Date(clock.now().getTime()).toISOString() }) },
-      async setMetadata(m) { if (!b.files.has(path)) throw Object.assign(new Error(`missing: ${path}`), { code: 404 }); const cur = b.meta.get(path) || {}; b.meta.set(path, { ...cur, custom: { ...(cur.custom || {}), ...((m && m.metadata) || {}) } }) },
+      async setMetadata(m) { await b._op("setMetadata", path); if (!b.files.has(path)) throw Object.assign(new Error(`missing: ${path}`), { code: 404 }); const cur = b.meta.get(path) || {}, custom = { ...(cur.custom || {}) }; for (const [k, v] of Object.entries((m && m.metadata) || {})) { if (v === null) delete custom[k]; else custom[k] = v } b.meta.set(path, { ...cur, ...(m && m.cacheControl ? { cacheControl: m.cacheControl } : {}), custom }) },
       async exists() { b.ops.push(["exists", path]); return [b.files.has(path)] },
       async download() { b.ops.push(["download", path]); if (!b.files.has(path)) throw Object.assign(new Error(`missing: ${path}`), { code: 404 }); return [b.blobs.get(path) || Buffer.alloc(0)] },
       async getMetadata() { if (!b.files.has(path)) throw Object.assign(new Error(`missing: ${path}`), { code: 404 }); const m = b.meta.get(path) || {}; return [{ size: String(m.size ?? 0), timeCreated: m.timeCreated, contentType: m.contentType, metadata: m.custom || {} }] },

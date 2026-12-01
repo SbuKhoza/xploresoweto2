@@ -19,7 +19,7 @@ describe("Person of Interest rules", () => {
       await put("poi-public/s_pub", { status: "published", kind: "missing", name: "Test Person", expiresAt: new Date(Date.now() + 86400000 * 30) })
       await put("poi-public/s_exp", { status: "published", kind: "missing", name: "Past Expiry", expiresAt: new Date(Date.now() - 1000) })
       await put("poi-public/s_old", { status: "withdrawn", kind: "missing", name: "Gone" })
-      await put("poi-wanted-notices/w_ok", { listable: true, kind: "wanted" }); await put("poi-wanted-notices/w_no", { listable: false, kind: "wanted" }); await put("poi-wanted-notices/w_legacy", { type: "wanted", name: "Legacy" })
+      await put("poi-wanted-notices/w_ok", { listable: true, kind: "wanted", expiresAt: new Date(Date.now() + 86400000) }); await put("poi-wanted-notices/w_no", { listable: false, kind: "wanted" }); await put("poi-wanted-notices/w_legacy", { type: "wanted", name: "Legacy" })
       for (const c of ["poi-moderation", "poi-safety-reports", "poi-removal-requests", "poi-config", "poi-limits"]) await put(`${c}/x`, { note: "private" })
       await put("Person-Of-Interest/old", { type: "wanted", name: "Legacy" })
     })
@@ -49,13 +49,17 @@ describe("Person of Interest rules", () => {
   })
   it("public notices: only published, bounded; withdrawn and unapproved are unreachable", async () => {
     await assertSucceeds(getDoc(doc(anon(), "poi-public/s_pub"))); await assertFails(getDoc(doc(anon(), "poi-public/s_old"))); await assertFails(getDoc(doc(anon(), "poi-public/s_exp")), "an expired notice is unreadable before the sweep deletes it")
-    await assertSucceeds(getDocs(query(collection(anon(), "poi-public"), where("status", "==", "published"), limit(50))))
-    await assertFails(getDocs(query(collection(anon(), "poi-public"), where("status", "==", "published"), limit(51)))); await assertFails(getDocs(query(collection(anon(), "poi-public"), where("status", "==", "published"))))
-    await assertFails(getDocs(query(collection(anon(), "poi-public"), limit(50))), "an unfiltered list could include withdrawn records")
+    // direct listing is DENIED to the public (expiry cannot be enforced by a list rule): the app uses the poiListPublic function
+    for (const [who, db] of [["anonymous", anon()], ["ordinary", fs("alice")], ["editor", fs("ed", ED)]]) {
+      await assertFails(getDocs(query(collection(db, "poi-public"), where("status", "==", "published"), limit(50))), `${who} cannot list poi-public`)
+      await assertFails(getDocs(query(collection(db, "poi-public"), limit(50))), `${who} unfiltered`)
+    }
+    await assertSucceeds(getDocs(query(collection(fs("root", SA), "poi-public"), where("status", "==", "published"), limit(50))), "CMS Super Admin")
+    await assertFails(getDocs(query(collection(fs("root", SA), "poi-public"), limit(51))))
   })
   it("wanted notices: readable only while listable == true; a record merely labelled wanted is NOT trusted", async () => {
     await assertSucceeds(getDoc(doc(anon(), "poi-wanted-notices/w_ok"))); await assertFails(getDoc(doc(anon(), "poi-wanted-notices/w_no"))); await assertFails(getDoc(doc(anon(), "poi-wanted-notices/w_legacy")))
-    await assertSucceeds(getDocs(query(collection(anon(), "poi-wanted-notices"), where("listable", "==", true), limit(50)))); await assertFails(getDocs(query(collection(anon(), "poi-wanted-notices"), limit(50))))
+    await assertFails(getDocs(query(collection(anon(), "poi-wanted-notices"), where("listable", "==", true), limit(50))), "no direct public listing of wanted notices"); await assertSucceeds(getDocs(query(collection(fs("root", SA), "poi-wanted-notices"), where("listable", "==", true), limit(50))))
   })
   it("moderation, safety reports, removal requests and settings: active Super Admin read only; counters: nobody", async () => {
     for (const c of ["poi-moderation", "poi-safety-reports", "poi-removal-requests", "poi-config"]) {
@@ -84,15 +88,29 @@ describe("Person of Interest rules", () => {
     await put_(st("alice"), "poi-pending/alice/upload_0007/photo_one.png", png)
     for (const s of [st("alice"), st("bob"), st(), st("root", SA)]) { await assertFails(getBytes(ref(s, "poi-pending/alice/upload_0007/photo_one.png"))); await assertFails(listAll(ref(s, "poi-pending/alice"))) }
     await assertFails(deleteObject(ref(st("bob"), "poi-pending/alice/upload_0007/photo_one.png"))); await assertSucceeds(deleteObject(ref(st("alice"), "poi-pending/alice/upload_0007/photo_one.png")))
-    const live = { ...png, customMetadata: { expiresAtMs: String(Date.now() + 86400000 * 30) } }, past = { ...png, customMetadata: { expiresAtMs: String(Date.now() - 1000) } }
-    await env.withSecurityRulesDisabled(async (ctx) => { await uploadBytes(ref(ctx.storage(), "poi-review/s_a/op1/p.png"), new Uint8Array(10), png); await uploadBytes(ref(ctx.storage(), "poi-published/s_a/op1/p.png"), new Uint8Array(10), live); await uploadBytes(ref(ctx.storage(), "poi-published/s_a/op1/old.png"), new Uint8Array(10), past); await uploadBytes(ref(ctx.storage(), "poi-published/s_a/op1/nostamp.png"), new Uint8Array(10), png) })
+    // The Storage rule reads poi-public/{id} (cross-service lookup). Needs BOTH emulators running: see docs/poi/PHOTO_ACCESS_AND_LISTING.md
+    const P = (id, op, f) => `poi-published/${id}/${op}/${f}`
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      for (const p of [P("s_a", "op1", "p.png"), P("s_a", "op0", "superseded.png"), P("s_a", "op9", "unapproved.png"), P("s_w", "op1", "p.png"), P("s_x", "op1", "p.png"), P("s_gone", "op1", "p.png")]) await uploadBytes(ref(ctx.storage(), p), new Uint8Array(10), png)
+      await uploadBytes(ref(ctx.storage(), "poi-review/s_a/op1/p.png"), new Uint8Array(10), png)
+      const db = ctx.firestore(), put = (p, d) => setDoc(doc(db, p), d)
+      await put("poi-public/s_a", { status: "published", kind: "missing", expiresAt: new Date(Date.now() + 86400000), imagePaths: [P("s_a", "op1", "p.png")] }) // op0 was superseded, op9 never approved
+      await put("poi-public/s_x", { status: "published", kind: "missing", expiresAt: new Date(Date.now() - 1000), imagePaths: [P("s_x", "op1", "p.png")] }) // expired
+      await put("poi-public/s_w", { status: "withdrawn", kind: "missing", expiresAt: new Date(Date.now() + 86400000), imagePaths: [P("s_w", "op1", "p.png")] })
+    })
     await assertSucceeds(getBytes(ref(st("root", SA), "poi-review/s_a/op1/p.png")))
     for (const s of [st("alice"), st("ed", ED), st()]) await assertFails(getBytes(ref(s, "poi-review/s_a/op1/p.png")))
-    await assertSucceeds(getBytes(ref(st(), "poi-published/s_a/op1/p.png"))); await assertFails(listAll(ref(st(), "poi-published/s_a/op1")))
-    await assertFails(getBytes(ref(st(), "poi-published/s_a/op1/old.png")), "photo access ends at expiry even before the sweep")
-    await assertFails(getBytes(ref(st(), "poi-published/s_a/op1/nostamp.png")), "an object without an expiry stamp is not readable (fail closed)")
+    for (const s of [st(), st("alice"), st("root", SA)]) await assertSucceeds(getBytes(ref(s, P("s_a", "op1", "p.png"))), "the exact path listed by a published, unexpired notice")
+    await assertFails(listAll(ref(st(), "poi-published/s_a/op1")))
+    await assertFails(getBytes(ref(st(), P("s_a", "op0", "superseded.png"))), "superseded revision path")
+    await assertFails(getBytes(ref(st(), P("s_a", "op9", "unapproved.png"))), "never-approved path of a published notice")
+    await assertFails(getBytes(ref(st(), P("s_x", "op1", "p.png"))), "expired notice")
+    await assertFails(getBytes(ref(st(), P("s_w", "op1", "p.png"))), "withdrawn notice")
+    await assertFails(getBytes(ref(st(), P("s_gone", "op1", "p.png"))), "no public document at all (before approval / after removal)")
+    await env.withSecurityRulesDisabled(async (ctx) => { await deleteDoc(doc(ctx.firestore(), "poi-public/s_a")) })
+    await assertFails(getBytes(ref(st(), P("s_a", "op1", "p.png"))), "access ends the moment the public document is deleted, even though the file still exists")
     for (const p of ["poi-review/s_a/op1/q.png", "poi-published/s_a/op1/q.png"]) for (const s of [st("alice"), st("root", SA), st()]) await assertFails(uploadBytes(ref(s, p), new Uint8Array(10), png))
-    await assertFails(deleteObject(ref(st("root", SA), "poi-published/s_a/op1/p.png")), "withdrawal is a server action")
+    await assertFails(deleteObject(ref(st("root", SA), P("s_a", "op1", "p.png"))), "withdrawal is a server action")
   })
   it("legacy Storage folder person-of-interest/* stays denied", async () => {
     await assertFails(uploadBytes(ref(st("root", SA), "person-of-interest/a.png"), new Uint8Array(10), { contentType: "image/png" })); await assertFails(getBytes(ref(st("root", SA), "person-of-interest/a.png")))

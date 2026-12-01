@@ -14,7 +14,10 @@ const r = spawnSync(process.execPath, [BIN, path.join(__dirname, "..")], { env, 
 const fail = (m) => { console.error(`check-manifest FAILED: ${m}`); process.exit(1) }
 if (r.status !== 0) fail(r.stderr || "discovery failed (is `npm ci` done in functions/?)")
 const m = JSON.parse(fs.readFileSync(out, "utf8")), names = Object.keys(m.endpoints), problems = []
-if (names.length !== 51) problems.push(`expected 51 functions (30 original + 11 learning/erasure + 10 person-of-interest), found ${names.length}`)
+if (names.length !== 52) problems.push(`expected 52 functions (30 original + 11 learning/erasure + 11 person-of-interest), found ${names.length}`)
+const sweep = m.endpoints.poiSweep
+if (!sweep || sweep.scheduleTrigger || !sweep.httpsTrigger || JSON.stringify(sweep.httpsTrigger.invoker) !== '["private"]') problems.push("poiSweep must be a PRIVATE HTTP function (httpsTrigger.invoker = [private], no scheduleTrigger)")
+if ((m.requiredAPIs || []).length) problems.push("unexpected requiredAPIs (a Firebase-managed scheduler trigger?)")
 for (const n of names) {
   const e = m.endpoints[n]
   if ((e.secretEnvironmentVariables || []).length) problems.push(`${n} binds a secret`)

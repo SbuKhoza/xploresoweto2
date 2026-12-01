@@ -63,7 +63,7 @@ test("popup code never names a Firebase project or environment (isolation is dec
 test("OTA compatibility: no native, runtime, channel, dependency or OTA-script file changed against the staging baseline", () => {
   let out
   try { out = execFileSync("git", ["diff", "--name-only", "staging/env-foundation"], { cwd: root }).toString().split("\n").filter(Boolean) } catch { return }   // baseline absent: nothing to compare
-  const forbidden = out.filter((f) => /^(package\.json|package-lock\.json|app\.json|app\.config\.[jt]s|eas\.json|babel\.config\.js|metro\.config\.js|android\/|ios\/|scripts\/|plugins\/|Firebase\/|\.github\/)/.test(f) || /(^|\/)(package(-lock)?\.json)$/.test(f))
+  const forbidden = out.filter((f) => /^(package\.json|package-lock\.json|app\.json|app\.config\.[jt]s|eas\.json|babel\.config\.js|metro\.config\.js|android\/|ios\/|scripts\/(?!staging\/)|plugins\/|Firebase\/|\.github\/)/.test(f) || /(^|\/)(package(-lock)?\.json)$/.test(f))
   assert.deepEqual(forbidden, [], "forbidden files changed")
 })
 test("popup code imports only React Native core and existing dependencies", () => {

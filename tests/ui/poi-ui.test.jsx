@@ -69,7 +69,8 @@ describe("the screen", () => {
   it("reads only the bounded public query, never the legacy collection", async () => {
     globalThis.__FS["Person-Of-Interest"] = [{ id: "old", type: "wanted", name: "Legacy Person" }]; globalThis.__FS["poi-public"] = [missing()]
     render(<PoIst />); await flush()
-    expect(screen.queryByText("Legacy Person")).toBeNull(); expect(globalThis.__QUERIES).toContainEqual(["limit", 50]); expect(globalThis.__QUERIES).toContainEqual(["where", "status", "==", "published"])
+    expect(screen.queryByText("Legacy Person")).toBeNull(); expect(calls("poiListPublic")[0][1]).toEqual({ kind: "missing", limit: 50 }) // listing goes through the server-filtered function
+    expect(globalThis.__QUERIES || []).not.toContainEqual(["where", "status", "==", "published"]) // and never a direct Firestore listing of poi-public
   })
   it("search narrows the list and 'no matches' differs from 'no reports'", async () => {
     globalThis.__FS["poi-public"] = [missing(), missing({ id: "m2", name: "Other Fictional", township: "Meadowlands" })]; render(<PoIst />); await flush()

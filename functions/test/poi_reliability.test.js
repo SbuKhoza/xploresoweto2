@@ -145,12 +145,12 @@ test("a published notice's pending revision is bound to its revision id: a newer
 })
 
 // ============================================================ 3. safe publication and removal
-test("published photographs live in an unguessable per-approval folder and carry their expiry for Storage rules", async () => {
+test("published photographs live in an unguessable per-approval folder, listed by the public document, with no download token", async () => {
   const { env, id } = await published()
   const pub = env.get(`poi-public/${id}`)
   assert.match(pub.imagePaths[0], /^poi-published\/s_[0-9a-f]{32}\/[0-9a-f]{32}\/[^/]+$/)
   const [m] = await env.bucket.file(pub.imagePaths[0]).getMetadata()
-  assert.equal(Number(m.metadata.expiresAtMs), pub.expiresAt.toMillis(), "object expiry equals the notice expiry")
+  assert.equal(m.metadata.firebaseStorageDownloadTokens, undefined)
 })
 test("failed publication: a copy that fails part-way leaves no public photograph and no public notice", async () => {
   const { env, sa } = poiEnv(); env.upload("alice", "request-0001", "photo_one.jpg"); env.upload("alice", "request-0001", "photo_two.jpg")

@@ -22,3 +22,11 @@ Not covered by any executed test: real devices, the emulator rules, a real Stora
 * Rules lint passes. The Firebase emulator rules tests (including the new expiry cases in `security-rules/test/poi.rules.test.js`) were NOT run in the sandbox (no emulator available): they must be run before deployment. Static rules tests pass.
 * CMS: vitest 382/382, lint 0 errors (9 pre-existing warnings), `build:staging` and `verify:bundle:staging` pass, e2e 41/41 (one earlier run showed 40/41; three consecutive reruns 41/41; the failing check was not captured).
 * Mobile app: no source change; the OTA/native guard test passes.
+
+## Final deployment and security correction (this change) — actually executed
+* Functions: `npm test` in `functions/`: **681 tests, 681 pass, 0 fail** (new: `poi_sweep_http` 9, `poi_scheduler` 11, `poi_public_access` 17; guards updated for 52 functions and the private HTTP `poiSweep`).
+* `node functions/scripts/check-manifest.js`: OK, 52 functions, no secrets, maxInstances 3, africa-south1; `poiSweep` is private HTTPS, no schedule trigger, no requiredAPIs.
+* Mobile UI (vitest, local esbuild config, not committed): **333/333**.
+* Rules lint (`security-rules`): ran, no errors reported.
+* **NOT RUN:** Firebase emulator rules tests (Firestore + Storage cross-service lookups; syntax-checked only), any real Cloud Scheduler / Cloud Run / gcloud / Firebase CLI behaviour (fake gcloud only), real Storage, devices. CMS suites not re-run: no CMS source changed (baseline `cf79b9d` unchanged).
+* Scheduler, photo access and listing logic are proven only against in-memory fakes; see SCHEDULER.md and PHOTO_ACCESS_AND_LISTING.md for pre-staging verification.

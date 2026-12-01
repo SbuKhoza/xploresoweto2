@@ -12,10 +12,13 @@
 const fb = require("../lib/firebase")
 const clock = require("../lib/clock")
 const { POI, PATHS, LIMITS, FINAL_STATUSES } = require("../poi/constants")
+const crypto = require("node:crypto")
+const environment = require("../lib/environment")
+const { verifyOidc } = require("../lib/oidc")
 const { expireNotice, purge, tryDelete, ms } = require("./poi")
 
 const BATCH = LIMITS.SWEEP_PAGE_SIZE
-const STATE = "sweep_state"
+const STATE = "sweep_state", LEASE = "sweep_lease"
 
 async function createdMs(f) {
   let m = f.metadata
@@ -27,7 +30,7 @@ async function createdMs(f) {
 async function runSweep() {
   const t0 = Date.now(), over = () => Date.now() - t0 > LIMITS.SWEEP_BUDGET_MS
   const now = clock.now().getTime(), db = fb.db(), bucket = fb.bucket(), FV = fb.FieldValue(), Ts = fb.Timestamp()
-  const out = { expired: 0, wantedExpired: 0, uploadsDeleted: 0, orphansDeleted: 0, deletionsRetried: 0, deletionsStillPending: 0, imagesPurged: 0, retentionDeleted: 0, stageErrors: 0, scanned: 0 }
+  const out = { expired: 0, wantedExpired: 0, uploadsDeleted: 0, orphansDeleted: 0, deletionsRetried: 0, deletionsStillPending: 0, imagesPurged: 0, retentionDeleted: 0, tokensCleared: 0, stageErrors: 0, scanned: 0 }
   const stateRef = db.collection(POI.limits).doc(STATE)
   const st = (await stateRef.get()).data() || {}
   const next = { ...st, purge: { ...(st.purge || {}) } }
@@ -89,9 +92,15 @@ async function runSweep() {
     if (!(await subRefs(id)).has(f.name) && (await tryDelete(bucket, f.name))) out.orphansDeleted++
   }))
   await stage(() => scan(`${PATHS.published}/`, "publishedToken", async (f) => {
-    const id = f.name.split("/")[1], t = await createdMs(f)
-    if (!id || t === null || now - t < grace) return
-    if (!(await livePaths(id)).has(f.name) && (await tryDelete(bucket, f.name))) out.orphansDeleted++
+    const id = f.name.split("/")[1]
+    if (!id) return
+    if ((await livePaths(id)).has(f.name)) { // referenced by the live notice: it must never carry a bearer download token (token URLs ignore Storage rules)
+      if (f.metadata && f.metadata.metadata && f.metadata.metadata.firebaseStorageDownloadTokens) { await bucket.file(f.name).setMetadata({ metadata: { firebaseStorageDownloadTokens: null } }); out.tokensCleared++ }
+      return
+    }
+    const t = await createdMs(f)
+    if (t === null || now - t < grace) return
+    if (await tryDelete(bucket, f.name)) out.orphansDeleted++
   }))
 
   await stage(async () => { // 4. closed-report image retention, walking forward with a cursor so cleaned records are never revisited within a cycle
@@ -114,10 +123,40 @@ async function runSweep() {
   await stage(async () => {
     for (const c of [POI.safety, POI.removal, POI.limits]) {
       const q = await db.collection(c).where("expireAt", "<", Ts.fromMillis(now)).limit(BATCH).get()
-      for (const doc of q.docs) { if (c === POI.limits && doc.id === STATE) continue; await doc.ref.delete(); out.retentionDeleted++ }
+      for (const doc of q.docs) { if (c === POI.limits && (doc.id === STATE || doc.id === LEASE)) continue; await doc.ref.delete(); out.retentionDeleted++ }
     }
   })
   try { await stateRef.set({ ...next, updatedAt: FV.serverTimestamp(), expireAt: Ts.fromMillis(now + 30 * 86400000) }) } catch { out.stageErrors++ }
   return out
 }
-module.exports = { runSweep }
+
+// ---- execution lease: at most one sweep runs at a time, across instances, retries and manual triggers. Durable (Firestore), self-expiring, owner-checked.
+const LEASE_MS = (LIMITS.SWEEP_BUDGET_MS + 120000) // longer than the work budget, so a live run never loses its lease; a crashed run frees it on its own
+async function acquireLease(nowMs = clock.now().getTime()) {
+  const ref = fb.db().collection(POI.limits).doc(LEASE), owner = crypto.randomBytes(12).toString("hex"), Ts = fb.Timestamp()
+  const got = await fb.db().runTransaction(async (tx) => {
+    const s = await tx.get(ref)
+    if (s.exists && ms(s.data().until) > nowMs) return false
+    tx.set(ref, { owner, startedAt: Ts.fromMillis(nowMs), until: Ts.fromMillis(nowMs + LEASE_MS), expireAt: Ts.fromMillis(nowMs + LEASE_MS + 86400000) })
+    return true
+  })
+  return got ? { ref, owner } : null
+}
+async function releaseLease(lease) { // only the owner releases: a run that outlived its lease must not free a successor's
+  try { await fb.db().runTransaction(async (tx) => { const s = await tx.get(lease.ref); if (s.exists && s.data().owner === lease.owner) tx.delete(lease.ref) }) } catch { /* expires on its own */ }
+}
+async function runLeasedSweep(work = runSweep) {
+  const lease = await acquireLease()
+  if (!lease) return { skipped: "already-running" }
+  try { return await work() } finally { await releaseLease(lease) }
+}
+
+// ---- the private HTTP entry point (Cloud Scheduler -> OIDC -> Cloud Run IAM -> here). POST only; the caller's identity is verified again in code.
+const schedulerAccount = (env = process.env) => `poi-scheduler@${environment.projectIndicators(env)[0] || ""}.iam.gserviceaccount.com`
+async function poiSweepHandler(req, res, { verify = verifyOidc, env = process.env, run = () => runLeasedSweep() } = {}) {
+  res.set("Cache-Control", "no-store")
+  if (req.method !== "POST") { res.set("Allow", "POST"); return res.status(405).json({ error: "method-not-allowed" }) }
+  try { await verify(req.get("authorization"), { email: schedulerAccount(env), audienceOrigin: `https://${req.get("host")}` }) } catch { return res.status(403).json({ error: "forbidden" }) }
+  try { return res.status(200).json(await run()) } catch { return res.status(500).json({ error: "sweep-failed" }) } // details stay in the logs, never in the response
+}
+module.exports = { runSweep, runLeasedSweep, acquireLease, releaseLease, poiSweepHandler, schedulerAccount, LEASE_MS }
