@@ -59,6 +59,28 @@ test("drift is corrected by UPDATE (never by creating a second job); a paused jo
   st.jobs[S.JOB].schedule = "*/5 * * * *"; st.jobs[S.JOB].state = "PAUSED"
   const r = S.apply(run, t); assert.deepEqual(r.done, ["update-job", "resume-job"]); assert.equal(st.jobs[S.JOB].schedule, "0 */6 * * *"); assert.equal(Object.keys(st.jobs).length, 1)
 })
+test("a trailing slash on the Scheduler root URL does not cause configuration drift", async () => {
+  const { st, run } = cloud(STAGING), t = T(STAGING)
+  S.apply(run, t)
+
+  const job = st.jobs[S.JOB]
+  const originalAudience = job.httpTarget.oidcToken.audience
+
+  job.httpTarget.uri = `${job.httpTarget.uri}/`
+
+  const before = st.mutations.length
+  const applied = S.apply(run, t)
+
+  assert.equal(applied.ok, true)
+  assert.deepEqual(applied.done, [])
+  assert.equal(st.mutations.length, before, "no unnecessary Scheduler update")
+
+  const verified = await S.verify(run, t, ok401)
+
+  assert.equal(verified.ok, true, verified.problems.join("; "))
+  assert.equal(job.httpTarget.oidcToken.audience, originalAudience,
+    "OIDC audience must remain unchanged")
+})
 test("the function URL is resolved from the deployed function: a changed URL updates the job, and no URL is stored in the repository", () => {
   const { st, run } = cloud(STAGING), t = T(STAGING); S.apply(run, t)
   st.fn.serviceConfig.uri = "https://poisweep-new-bq.a.run.app"

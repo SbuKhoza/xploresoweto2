@@ -25,10 +25,13 @@ function resolveTarget(project, env = process.env) {
   return { ok: problems.length === 0, problems, project, functionRegion: FUNCTION_REGION, schedulerRegion: SCHEDULER_REGION, serviceAccount: serviceAccountFor(project) }
 }
 
-const desiredJob = (uri, project) => ({ schedule: SCHEDULE, timeZone: TIME_ZONE, uri, httpMethod: "POST", oidcEmail: serviceAccountFor(project), audience: uri, attemptDeadline: ATTEMPT_DEADLINE })
+const desiredJob = (uri, project) => ({ schedule: SCHEDULE, timeZone: TIME_ZONE, uri: normalizeEndpoint(uri), httpMethod: "POST", oidcEmail: serviceAccountFor(project), audience: uri, attemptDeadline: ATTEMPT_DEADLINE })
+const normalizeEndpoint = (uri) =>
+  typeof uri === "string" ? uri.replace(/^(https:\/\/[^/?#]+)\/$/, "$1") : uri
+
 function normalizeJob(j) {
   const h = (j && j.httpTarget) || {}, o = h.oidcToken || {}
-  return { schedule: j && j.schedule, timeZone: j && j.timeZone, uri: h.uri, httpMethod: h.httpMethod, oidcEmail: o.serviceAccountEmail, audience: o.audience, attemptDeadline: j && j.attemptDeadline }
+  return { schedule: j && j.schedule, timeZone: j && j.timeZone, uri: normalizeEndpoint(h.uri), httpMethod: h.httpMethod, oidcEmail: o.serviceAccountEmail, audience: o.audience, attemptDeadline: j && j.attemptDeadline }
 }
 const jobFlags = (d, t) => [`--location=${t.schedulerRegion}`, `--project=${t.project}`, `--schedule=${d.schedule}`, `--time-zone=${d.timeZone}`, `--uri=${d.uri}`, "--http-method=POST", `--oidc-service-account-email=${d.oidcEmail}`, `--oidc-token-audience=${d.audience}`, `--attempt-deadline=${d.attemptDeadline}`]
 
@@ -109,7 +112,7 @@ async function verify(run, t, probe) {
     if ((job.data || {}).state !== "ENABLED") problems.push(`job state is ${(job.data || {}).state}`)
   }
   const jobs = json(run, ["scheduler", "jobs", "list", `--location=${t.schedulerRegion}`, `--project=${t.project}`])
-  if (jobs.ok) { const mine = (jobs.data || []).filter((j) => String(j.name || "").endsWith(`/jobs/${JOB}`) || (((j.httpTarget || {}).uri) === fn.uri)); if (mine.length !== 1) problems.push(`expected exactly one scheduler job for poiSweep, found ${mine.length}`) }
+  if (jobs.ok) { const mine = (jobs.data || []).filter((j) => String(j.name || "").endsWith(`/jobs/${JOB}`) || (normalizeEndpoint((j.httpTarget || {}).uri) === normalizeEndpoint(fn.uri))); if (mine.length !== 1) problems.push(`expected exactly one scheduler job for poiSweep, found ${mine.length}`) }
   if (probe) for (const method of ["POST", "GET"]) {
     let st; try { st = await probe(fn.uri, method) } catch (e) { problems.push(`unauthenticated ${method} probe could not be made (${e.message}): authentication is unverified`); continue }
     if (st !== 401 && st !== 403) problems.push(`unauthenticated ${method} returned HTTP ${st}, expected 401 or 403`)
