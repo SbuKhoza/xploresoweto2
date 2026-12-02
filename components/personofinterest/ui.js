@@ -2,6 +2,7 @@
 import React from "react"
 import { Text, View, TouchableOpacity, TextInput, ActivityIndicator } from "react-native"
 import { Ionicons } from "@expo/vector-icons"
+import { useFocusScroll } from "../KeyboardSafe"
 
 export const COLORS = { brand: "#E8600A", teal: "#1B4D5C", ink: "#14213D", muted: "#5E7088", line: "#DDE2EA", danger: "#B42318", dangerBg: "#FFE9E7", ok: "#16794C" }
 
@@ -23,15 +24,18 @@ export const Chip = ({ label, active, onPress, testID }) => (
     <Text style={{ fontSize: 13, fontWeight: "700", color: active ? "#fff" : COLORS.ink }}>{label}</Text>
   </TouchableOpacity>
 )
-export const Field = ({ label, value, onChangeText, error, hint, multiline, keyboardType, maxLength, placeholder, testID, autoCapitalize }) => (
+export const Field = ({ label, value, onChangeText, error, hint, multiline, keyboardType, maxLength, placeholder, testID, autoCapitalize }) => {
+  const onFocus = useFocusScroll()   // keeps the focused input visible above the keyboard (no-op outside a KeyboardSafeScroll)
+  return (
   <View style={{ marginBottom: 14 }}>
     <Text style={{ fontSize: 13, fontWeight: "800", color: COLORS.ink, marginBottom: 6 }}>{label}</Text>
-    <TextInput testID={testID} accessibilityLabel={label} value={value} onChangeText={onChangeText} multiline={multiline} keyboardType={keyboardType} maxLength={maxLength} placeholder={placeholder}
+    <TextInput testID={testID} accessibilityLabel={label} value={value} onChangeText={onChangeText} multiline={multiline} keyboardType={keyboardType} maxLength={maxLength} placeholder={placeholder} onFocus={onFocus} blurOnSubmit={!multiline}
       placeholderTextColor="#8A97A8" autoCapitalize={autoCapitalize}
       style={{ minHeight: multiline ? 96 : 48, textAlignVertical: multiline ? "top" : "center", borderRadius: 14, borderWidth: 1, borderColor: error ? COLORS.danger : COLORS.line, backgroundColor: "#fff", paddingHorizontal: 14, paddingVertical: 10, fontSize: 15, color: COLORS.ink }} />
     {error ? <Text accessibilityRole="alert" style={{ color: COLORS.danger, fontSize: 12, fontWeight: "600", marginTop: 4 }}>{error}</Text> : hint ? <Text style={{ color: COLORS.muted, fontSize: 12, marginTop: 4 }}>{hint}</Text> : null}
   </View>
-)
+  )
+}
 export const Choice = ({ label, options, value, onChange, error }) => (
   <View style={{ marginBottom: 14 }}>
     <Text style={{ fontSize: 13, fontWeight: "800", color: COLORS.ink, marginBottom: 8 }}>{label}</Text>

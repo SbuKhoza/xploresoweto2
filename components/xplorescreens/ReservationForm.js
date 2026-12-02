@@ -10,8 +10,10 @@ import { callFunction, alertCallableError } from "../../utils/callable"
 import { newRequestId, toYMD } from "../../utils/requestId"
 import { formatPrice, stayEligibility, toPositiveInt, toText } from "../../utils/listingData"
 import { usePopupBlocker } from "../../utils/popupGuards"
+import { KeyboardSafeView, KeyboardSafeScroll, useFocusScroll, closeKeyboardIfOpen } from "../KeyboardSafe"
 
 const ReservationForm = ({ visible, onClose, accommodation }) => {
+  const onFocus = useFocusScroll()
   usePopupBlocker(visible)   // popups wait while this is open
   const [checkInDate, setCheckInDate] = useState(new Date())
   const [checkOutDate, setCheckOutDate] = useState(new Date(Date.now() + 24 * 60 * 60 * 1000))
@@ -208,7 +210,7 @@ const ReservationForm = ({ visible, onClose, accommodation }) => {
   const eligibility = stayEligibility(accommodation)
 
   return (
-    <Modal animationType="slide" transparent={false} visible={visible} onRequestClose={onClose}>
+    <Modal animationType="slide" transparent={false} visible={visible} onRequestClose={() => { if (!closeKeyboardIfOpen()) onClose() }}>
       <View className="flex-1 bg-bg">
         {/* Header */}
         <View className="flex-row items-center justify-between px-4 pt-14 pb-3 bg-surface border-b border-line">
@@ -219,7 +221,8 @@ const ReservationForm = ({ visible, onClose, accommodation }) => {
           <View className="w-9" />
         </View>
 
-        <ScrollView className="flex-1 px-4 pt-4" showsVerticalScrollIndicator={false}>
+        <KeyboardSafeView>
+        <KeyboardSafeScroll style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 16 }} showsVerticalScrollIndicator={false}>
           {/* Summary */}
           <View className="bg-surface rounded-2xl p-4 border border-line mb-4">
             <Text className="text-lg font-extrabold text-ink mb-0.5">{toText(accommodation.name)}</Text>
@@ -319,7 +322,7 @@ const ReservationForm = ({ visible, onClose, accommodation }) => {
 
             <View className="mb-3.5">
               <Text className="text-xs font-semibold text-muted mb-1.5">Full Name *</Text>
-              <TextInput
+              <TextInput onFocus={onFocus}
                 className="border border-line rounded-xl px-3.5 py-2.5 text-sm text-ink bg-bg"
                 value={guestName} onChangeText={setGuestName}
                 placeholder="Enter your full name" placeholderTextColor="#AAAAAA"
@@ -328,7 +331,7 @@ const ReservationForm = ({ visible, onClose, accommodation }) => {
 
             <View className="mb-3.5">
               <Text className="text-xs font-semibold text-muted mb-1.5">Email Address *</Text>
-              <TextInput
+              <TextInput onFocus={onFocus}
                 className="border border-line rounded-xl px-3.5 py-2.5 text-sm text-ink bg-bg"
                 value={guestEmail} onChangeText={setGuestEmail}
                 placeholder="Enter your email" placeholderTextColor="#AAAAAA"
@@ -338,7 +341,7 @@ const ReservationForm = ({ visible, onClose, accommodation }) => {
 
             <View className="mb-3.5">
               <Text className="text-xs font-semibold text-muted mb-1.5">Phone Number *</Text>
-              <TextInput
+              <TextInput onFocus={onFocus}
                 className="border border-line rounded-xl px-3.5 py-2.5 text-sm text-ink bg-bg"
                 value={guestPhone} onChangeText={setGuestPhone}
                 placeholder="Enter your phone number" placeholderTextColor="#AAAAAA"
@@ -348,7 +351,7 @@ const ReservationForm = ({ visible, onClose, accommodation }) => {
 
             <View>
               <Text className="text-xs font-semibold text-muted mb-1.5">Special Requests (Optional)</Text>
-              <TextInput
+              <TextInput onFocus={onFocus}
                 className="border border-line rounded-xl px-3.5 py-2.5 text-sm text-ink bg-bg h-20"
                 value={specialRequests} onChangeText={setSpecialRequests}
                 placeholder="Any special requests or requirements…" placeholderTextColor="#AAAAAA"
@@ -361,7 +364,8 @@ const ReservationForm = ({ visible, onClose, accommodation }) => {
           <TouchableOpacity className="bg-teal py-3 rounded-2xl items-center mb-8" onPress={handleSubmitReservation} activeOpacity={0.88}>
             <Text className="text-surface text-[15px] font-bold">Confirm Reservation</Text>
           </TouchableOpacity>
-        </ScrollView>
+        </KeyboardSafeScroll>
+        </KeyboardSafeView>
 
         {showCheckInDatePicker && (
           <DateTimePicker value={checkInDate} mode="date" display="default" minimumDate={new Date()} onChange={onCheckInDateChange} />

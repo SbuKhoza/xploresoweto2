@@ -173,7 +173,7 @@ export default function EnrollmentScreen() {
   // Step 1 (greeting) uses the redesigned layout. Its state, validation, saving and navigation are exactly the ones above.
   if (step === "greeting") {
     return (
-      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : "height"}>
         <GreetingEnrollment
           greetings={GREETINGS}
           greeting={greeting}
@@ -193,7 +193,7 @@ export default function EnrollmentScreen() {
   }
 
   return (
-    <KeyboardAvoidingView className="flex-1 bg-bg" behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <KeyboardAvoidingView className="flex-1 bg-bg" behavior={Platform.OS === "ios" ? "padding" : "height"}>
       <GlossyBackground />
       <StatusBar barStyle="dark-content" backgroundColor="transparent" translucent />
 

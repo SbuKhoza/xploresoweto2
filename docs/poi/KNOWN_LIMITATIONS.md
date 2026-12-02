@@ -23,3 +23,4 @@
 - No push notifications to reporters (status is visible in My Reports on refresh).
 - Environment isolation relies on the existing per-project deployment; PoI collection names are identical in staging and production.
 - Existing unrelated findings are unchanged and not addressed (Home/Malloya refresh deferred).
+- Photographs are optimised on the device while picking (see docs/staging/MOBILE_USABILITY_23K.md); the server limit (5 MB) is unchanged. Real device verification of keyboard behaviour, orientation and compression is pending.

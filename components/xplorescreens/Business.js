@@ -28,6 +28,7 @@ import { openDirections } from "./shared/openDirections"
 import { usePullRefresh } from "../../hooks/usePullRefresh"
 import { refreshContent } from "../../utils/appRefresh"
 import { usePopupBlocker } from "../../utils/popupGuards"
+import { KeyboardSafeView, KeyboardSafeScroll, useFocusScroll, closeKeyboardIfOpen } from "../KeyboardSafe"
 
 const { width } = Dimensions.get("window")
 
@@ -53,6 +54,7 @@ const TAB_TITLES = {
 }
 
 const Business = () => {
+  const onFocus = useFocusScroll()
   const [businesses, setBusinesses] = useState([])
   const [businessTypes, setBusinessTypes] = useState([])
   const [activeType, setActiveType] = useState(ALL)
@@ -688,8 +690,8 @@ const Business = () => {
       </Modal>
 
       {/* Reviews Drawer */}
-      <Modal visible={showReviewsDrawer} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowReviewsDrawer(false)}>
-        <View style={styles.reviewsDrawer}>
+      <Modal visible={showReviewsDrawer} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => { if (!closeKeyboardIfOpen()) setShowReviewsDrawer(false) }}>
+        <KeyboardSafeView style={styles.reviewsDrawer}>
           <View style={styles.reviewsHeader}>
             <View>
               <Text style={styles.reviewsTitle}>Reviews</Text>
@@ -700,7 +702,7 @@ const Business = () => {
             </TouchableOpacity>
           </View>
 
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 20, paddingBottom: 40 }} showsVerticalScrollIndicator={false}>
+          <KeyboardSafeScroll style={{ flex: 1 }} contentContainerStyle={{ padding: 20, paddingBottom: 40 }} showsVerticalScrollIndicator={false}>
             {/* Rating summary */}
             <View style={styles.ratingBanner}>
               <Text style={styles.ratingBannerScore}>{calculatedRating}</Text>
@@ -731,7 +733,7 @@ const Business = () => {
               <View style={styles.reviewForm}>
                 <Text style={styles.formTitle}>Share Your Experience</Text>
                 <Text style={styles.formLabel}>Your Name</Text>
-                <TextInput style={styles.formInput} value={newReview.reviewerName} onChangeText={(t) => setNewReview({ ...newReview, reviewerName: t })} placeholder="Enter your name" placeholderTextColor="#BBB" />
+                <TextInput onFocus={onFocus} style={styles.formInput} value={newReview.reviewerName} onChangeText={(t) => setNewReview({ ...newReview, reviewerName: t })} placeholder="Enter your name" placeholderTextColor="#BBB" />
                 <Text style={styles.formLabel}>Rating</Text>
                 <View style={styles.ratingSelector}>
                   {[1,2,3,4,5].map((star) => (
@@ -741,7 +743,7 @@ const Business = () => {
                   ))}
                 </View>
                 <Text style={styles.formLabel}>Your Review</Text>
-                <TextInput style={[styles.formInput, styles.formTextArea]} value={newReview.comment} onChangeText={(t) => setNewReview({ ...newReview, comment: t })} placeholder="Share your experience…" placeholderTextColor="#BBB" multiline numberOfLines={4} />
+                <TextInput onFocus={onFocus} style={[styles.formInput, styles.formTextArea]} value={newReview.comment} onChangeText={(t) => setNewReview({ ...newReview, comment: t })} placeholder="Share your experience…" placeholderTextColor="#BBB" multiline numberOfLines={4} />
                 <TouchableOpacity style={styles.submitBtn} onPress={submitReview}>
                   <Text style={styles.submitBtnText}>Submit Review</Text>
                 </TouchableOpacity>
@@ -774,8 +776,8 @@ const Business = () => {
                 <Text style={styles.emptySubText}>Be the first to review!</Text>
               </View>
             )}
-          </ScrollView>
-        </View>
+          </KeyboardSafeScroll>
+        </KeyboardSafeView>
       </Modal>
     </View>
   )

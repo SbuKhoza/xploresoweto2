@@ -1,5 +1,5 @@
 // Client-side checks that mirror functions/src/poi/validate.js so people get fast, specific feedback. The SERVER is the authority: it re-validates everything.
-import { MAX_IMAGES } from "./constants"
+import { MAX_IMAGES, MAX_IMAGE_BYTES } from "./constants"
 
 const SA_ID = /(?<!\d)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{4}[01]\d{2}(?!\d)/
 export const scanText = (s) => {
@@ -35,6 +35,8 @@ export function validateStep(step, d, today = ymd(new Date()), existing = 0) {
     else set("ageApprox", pub(d.person.ageApprox, 1, 30, "Approximate age", true))
     if (d.images.length + existing === 0) e.images = "Add at least one recent photo."
     if (d.images.length + existing > MAX_IMAGES) e.images = `You can add up to ${MAX_IMAGES} photos.`
+    // a photo that is unsupported, unreadable or too large stays on screen with its reason; it must be replaced or removed before going on
+    if (d.images.some((im) => im.problem || (im.size && im.size > MAX_IMAGE_BYTES))) e.images = "One or more photos need attention. Replace or remove them below."
   }
   if (step === 2) {
     for (const [k, max, label] of [["height", 40, "Height"], ["hairColour", 30, "Hair colour"], ["eyeColour", 30, "Eye colour"], ["distinguishingFeatures", 300, "Distinguishing features"], ["clothing", 200, "Clothing"]]) set(k, pub(d.physical[k], 1, max, label, true))
@@ -60,6 +62,9 @@ export function validateStep(step, d, today = ymd(new Date()), existing = 0) {
   return e
 }
 export const requiresSafeguarding = (d) => d.safeguarding.possiblyUnder18 !== "no" || (d.person.ageKnown && Number(d.person.age) < 18) || (!d.person.ageKnown && !String(d.person.ageApprox).trim()) || d.safeguarding.vulnerable || d.safeguarding.safetyConcerns
+
+/** True when the draft differs from a blank form (or from `initial`), so Back/Close can warn before anything typed or picked is thrown away. */
+export const isDirty = (d, initial = emptyDraft()) => JSON.stringify(d) !== JSON.stringify(initial)
 
 // The exact payload the callable accepts: no type, no status, no ids. imageFiles are the uploaded object names.
 export function toPayload(d, files) {

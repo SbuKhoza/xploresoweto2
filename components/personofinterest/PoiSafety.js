@@ -10,6 +10,7 @@ import { sendSafetyReport, sendRemovalRequest } from "../../utils/poi/api"
 import { scanText } from "../../utils/poi/validation"
 import { POLICE_CONTACTS, SAFETY_GUIDANCE, SAFETY_CATEGORIES, REMOVAL_RELATIONSHIPS, REMOVAL_REASONS } from "../../utils/poi/constants"
 import { Button, Card, Banner, Field, Choice, COLORS } from "./ui"
+import { KeyboardSafeView, KeyboardSafeScroll, closeKeyboardIfOpen } from "../KeyboardSafe"
 
 export const SafetyInfo = () => (
   <Card tone="info">
@@ -30,14 +31,14 @@ const Sheet = ({ visible, title, onClose, busy, children }) => {
   const insets = useSafeAreaInsets()
   usePopupBlocker(!!visible)
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={() => { if (!busy) onClose() }}>
-      <View style={{ flex: 1, backgroundColor: "#F5F7FA" }}>
+    <Modal visible={visible} animationType="slide" onRequestClose={() => { if (!busy && !closeKeyboardIfOpen()) onClose() }}>
+      <KeyboardSafeView style={{ backgroundColor: "#F5F7FA" }}>
         <View style={{ paddingTop: insets.top + 8, paddingHorizontal: 20, paddingBottom: 12, backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: COLORS.line, flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
           <Text accessibilityRole="header" style={{ fontSize: 18, fontWeight: "800", color: COLORS.ink }}>{title}</Text>
           <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close" disabled={busy} onPress={onClose} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}><Ionicons name="close" size={26} color={COLORS.ink} /></TouchableOpacity>
         </View>
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>{children}</ScrollView>
-      </View>
+        <KeyboardSafeScroll contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>{children}</KeyboardSafeScroll>
+      </KeyboardSafeView>
     </Modal>
   )
 }

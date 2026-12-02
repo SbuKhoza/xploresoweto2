@@ -45,3 +45,12 @@ export const SAFETY_GUIDANCE = Object.freeze([
 export const PRIVACY_NOTICE = "If published, your report shows the person's name, photos, description, general last-seen area and date. Your own name, phone number and email stay private and are seen only by authorised moderators. A moderator checks every report before it is published, and may contact you or the police. You can withdraw or resolve the report at any time."
 export const PUBLIC_FIELD_LABELS = ["Name and other known name", "Age (or approximate age) and gender", "Photos you upload and approve", "Height, build, hair, eyes, features, clothing", "Date last seen, township and general area", "What happened (moderated)", "Police station (and case number only if approved)"]
 export const PRIVATE_FIELD_LABELS = ["Your name, relationship, phone and email", "Safeguarding answers", "Moderator notes and decisions", "Your account identity"]
+
+// Reasons the server returns (error.rawMessage) -> plain-language text. Generic on purpose.
+export const MESSAGES_BY_REASON = {
+  "daily-limit": "You have reached today's limit for reports. Please try again tomorrow, and contact SAPS directly if this is urgent.",
+  "too-many-open-reports": "You already have the maximum number of open reports. Resolve or withdraw one first.",
+  "duplicate-report": "This looks like a report you already submitted. Check My Reports.",
+  "reports-not-accepted": "Reports aren't being accepted right now. Please report to SAPS directly.",
+  "email-not-verified": "Please verify your email address first (Profile).",
+}

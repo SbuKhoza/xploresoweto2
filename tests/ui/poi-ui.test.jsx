@@ -165,7 +165,7 @@ describe("the five-step form", () => {
     fill("poi-reporter-name", "Test Reporter"); fireEvent.click(screen.getByText("Sibling")); fill("poi-phone", "0820000000"); fill("poi-email", "reporter@example.test"); fireEvent.click(screen.getAllByText("No")[0]); fireEvent.click(screen.getAllByText("Yes")[1])
     for (const t of [/entitled to report/, /accurate as far as/, /read the privacy/]) fireEvent.click(screen.getByText(t)); fireEvent.click(screen.getByTestId("poi-next"))
     globalThis.__UPLOAD_FAIL = 2; fireEvent.click(screen.getByTestId("poi-submit")); await flush(); await waitFor(() => expect(screen.getByText("Try again")).toBeTruthy())
-    expect(calls("poiSubmitReport")).toHaveLength(0); expect(globalThis.__UPLOADS).toHaveLength(1); expect(screen.getByText("Not sent yet")).toBeTruthy()
+    expect(calls("poiSubmitReport")).toHaveLength(0); expect(globalThis.__UPLOADS).toHaveLength(1); expect(screen.getByText("Network connection failed")).toBeTruthy(); expect(screen.getByText(/1 of 2 photos are already uploaded/)).toBeTruthy()
     globalThis.__UPLOAD_FAIL = 0; fireEvent.click(screen.getByTestId("poi-submit")); await flush(); await waitFor(() => expect(screen.getByText("Report received")).toBeTruthy())
     expect(globalThis.__UPLOADS).toHaveLength(2); expect(globalThis.__UPLOADS.filter((u) => u.path.endsWith(".png"))).toHaveLength(1); expect(calls("poiSubmitReport")).toHaveLength(1)
   })
