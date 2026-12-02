@@ -1,6 +1,6 @@
 # Person of Interest: architecture
 
-Status: implemented on branch `feature/person-of-interest`, **disabled by default** (`FEATURES.personOfInterest = false`; backend switch `poi-config/settings.submissionsEnabled` absent = off). Nothing here has been deployed.
+Status: implemented on branch `feature/person-of-interest`, **on in staging builds only** (`FEATURES.personOfInterest` is derived from the build environment and project id; OFF in production); backend switch `poi-config/settings.submissionsEnabled` absent = off). Nothing here has been deployed.
 
 ## Principles
 1. Ordinary users may **report missing people**. Nobody (user, org staff, platform editor, CMS admin, Super Admin) can **create or edit a wanted notice** in this release. There is no function, rule, or CMS control that writes one.

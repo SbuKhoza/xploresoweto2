@@ -27,6 +27,9 @@ import { useScrimScrollProps } from "../components/StatusBarScrim"
 import { usePullRefresh } from "../hooks/usePullRefresh"
 import { refreshContent } from "../utils/appRefresh"
 import { usePopupBlocker } from "../utils/popupGuards"
+import { FEATURES } from "../utils/features"
+import AppUpdates, { UpdateBanner } from "../components/AppUpdates"
+// App update management is staging-only: both pieces below render only when FEATURES.appUpdates is on, so in production no check, download or notice ever runs.
 
 // ── Design tokens (mirror tailwind.config.js / Home) ────────────────────────
 const TEAL  = "#1B4D5C"
@@ -207,7 +210,8 @@ export default function Profile() {
   // Pull-to-refresh re-reads the profile document. Unsaved edits are never overwritten, and a failure changes nothing on screen.
   const dirtyRef = useRef(false)
   dirtyRef.current = isDirty
-  usePopupBlocker(isDirty || showFullScreenImage)   // never over unsaved edits or the full-screen photo
+  const passwordTyped = !!(passwordData.currentPassword || passwordData.newPassword || passwordData.confirmPassword)
+  usePopupBlocker(isDirty || showFullScreenImage || updating || uploadingImage || passwordTyped)   // never over unsaved edits, a password change, an upload or the full-screen photo (also blocks an app restart)
   const pull = usePullRefresh(() => refreshContent(async () => {
     const currentUser = auth.currentUser
     if (!currentUser || dirtyRef.current) return true
@@ -455,6 +459,9 @@ export default function Profile() {
         {/* ── Content cards (overlap the hero) ── */}
         <View className="px-[22px] -mt-6">
 
+          {/* Update notice (staging only; dismissible, never blocks, hidden while edits/uploads/password are active) */}
+          {FEATURES.appUpdates && <UpdateBanner />}
+
           {/* Personal information */}
           <Card>
             <CardHeader icon="person-outline" title="Personal Information" subtitle="Keep your details up to date" />
@@ -511,6 +518,9 @@ export default function Profile() {
               </View>
             )}
           </Card>
+
+          {/* App updates (staging only) */}
+          {FEATURES.appUpdates && <AppUpdates />}
 
           {/* Logout */}
           <TouchableOpacity

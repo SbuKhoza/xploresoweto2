@@ -54,7 +54,8 @@ test("forbidden legacy patterns are gone from the app", () => {
   for (const [f, text] of Object.entries(src)) for (const [re, label] of forbidden) assert.ok(!re.test(text), `${f} still contains ${label}`)
 })
 test("Person-Of-Interest is only referenced behind the feature flag", () => {
-  const features = read("utils/features.js"); assert.match(features, /personOfInterest:\s*false/)
+  const features = read("utils/features.js"); assert.match(features, /personOfInterest:\s*IS_STAGING_BUILD/)
+  assert.match(features, /process\.env\.EXPO_PUBLIC_APP_ENV === "staging"/); assert.match(features, /process\.env\.EXPO_PUBLIC_FIREBASE_PROJECT_ID === "xploresoweto-staging"/)   // staging only: production, missing or mismatched values leave it OFF
   const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1") // ignore comments: only real references matter
   for (const [f, text] of Object.entries(src)) {
     if (!/Person-Of-Interest|PoIst/.test(code(text))) continue

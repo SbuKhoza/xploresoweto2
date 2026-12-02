@@ -184,8 +184,8 @@ describe("the five-step form", () => {
 
 describe("flag, navigation, popups and environment isolation (static)", () => {
   const read = (p) => fs.readFileSync(path.join(process.cwd(), "..", "..", p), "utf8")
-  it("the feature flag is OFF by default and the Community card is hidden and reads nothing when off", () => {
-    expect(read("utils/features.js")).toMatch(/personOfInterest: false/); const c = read("screens/Community.js")
+  it("the feature flag is ON only for the staging build (environment + project) and the Community card is hidden and reads nothing when off", () => {
+    expect(read("utils/features.js")).toMatch(/personOfInterest: IS_STAGING_BUILD/); const c = read("screens/Community.js")
     expect(c).toMatch(/FEATURES\.personOfInterest \? require\("\.\.\/utils\/poi\/useCommunityCount"\)\.usePoiCount : \(\) => \(\{ countText: null/); expect(c).toMatch(/filter\(\(c\) => FEATURES\.personOfInterest \|\| c\.key !== "poist"\)/); expect(c).not.toMatch(/Person-Of-Interest|Lost & Found/)
     expect(c).toMatch(/label: "Person of Interest"/); expect(c).toMatch(/navigation\.navigate\("PoIst"\)/)
   })

@@ -7,7 +7,7 @@
 4. Deploy **rules** (Firestore, Storage). Run `security-rules` emulator tests (`npm test` there) first: they could not be run in the authoring sandbox.
 5. Deploy the **CMS** (`staging/cms-foundation` + this branch). Super Admin: open Person of Interest; the switch shows OFF.
 6. Verify end-to-end on staging with fictional people only (DEVICE_CHECKLIST.md). Turn "Accepting new reports" ON in the CMS only when moderation staff are ready.
-7. Mobile: ship the app with `FEATURES.personOfInterest = true` only in the release that should expose it (see OTA.md). The app flag and the server switch are independent gates; both must be on.
+7. Mobile: the app flag is true only for staging builds (environment + project id); production stays OFF until privacy and safeguarding approval (see OTA.md). The app flag and the server switch are independent gates; both must be on.
 
 ## Rollback
 - Fastest, no deploy: CMS switch OFF (new reports refused; existing reports continue to work). Moderators can `remove_unsafe` anything.
